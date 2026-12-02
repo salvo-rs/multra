@@ -178,7 +178,7 @@ async fn field_ends_after_reporting_a_terminal_error() {
         let mut field = multipart.next_field().await.unwrap().unwrap();
         let error = loop {
             match field.chunk().await {
-                Ok(Some(_)) => continue,
+                Ok(Some(_)) => {}
                 Ok(None) => panic!("field ended before reporting its error"),
                 Err(error) => break error,
             }
