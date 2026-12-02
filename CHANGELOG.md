@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 - 2026-12-02
+
+- A multipart field reports a terminal stream, parsing, or size-limit error
+  once. Polling the field again returns `None` without reading more input.
+  [#42](https://github.com/salvo-rs/multra/pull/42)
+
 ## 1.3.0 - 2026-11-17
 
 ### Compatibility and upgrade notes
