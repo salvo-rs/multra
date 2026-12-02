@@ -8,7 +8,7 @@ use std::task::Poll;
 
 use bytes::Bytes;
 use futures_util::stream;
-use multra::Multipart;
+use multra::{Constraints, Error, Multipart, SizeLimit};
 
 async fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
     let mut future = std::pin::pin!(future);
@@ -136,5 +136,55 @@ async fn test_truncated_stream_eof_is_reported_without_another_wake() {
         })
         .await
         .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn field_ends_after_reporting_a_terminal_error() {
+    let headers =
+        Bytes::from_static(b"--X\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\n");
+    let data = Bytes::from_static(b"hello");
+    let truncated = vec![Ok(headers.clone()), Ok(data.clone())];
+    let interrupted = vec![
+        Ok(headers.clone()),
+        Err(std::io::Error::other("read failed")),
+    ];
+    let oversized = vec![Ok(headers), Ok(data)];
+
+    for (chunks, limit, expected) in [
+        (
+            truncated,
+            10,
+            Error::IncompleteFieldData {
+                field_name: Some("field".into()),
+            },
+        ),
+        (
+            interrupted,
+            10,
+            Error::StreamReadFailed(Box::new(std::io::Error::other("read failed"))),
+        ),
+        (
+            oversized,
+            4,
+            Error::FieldSizeExceeded {
+                field_name: Some("field".into()),
+                limit: 4,
+            },
+        ),
+    ] {
+        let constraints = Constraints::new().size_limit(SizeLimit::new().per_field(limit));
+        let mut multipart = Multipart::with_constraints(stream::iter(chunks), "X", constraints);
+        let mut field = multipart.next_field().await.unwrap().unwrap();
+        let error = loop {
+            match field.chunk().await {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("field ended before reporting its error"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error, expected);
+        assert!(field.chunk().await.unwrap().is_none());
+        assert!(field.chunk().await.unwrap().is_none());
     }
 }

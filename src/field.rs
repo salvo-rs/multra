@@ -18,9 +18,8 @@ use crate::{Error, helpers};
 /// Its content can be accessed via the [`Stream`] API or the methods defined in
 /// this type.
 ///
-/// Stop reading and discard the multipart parser after a stream, parsing, or
-/// size-limit error. Further reads after such an error have no recovery
-/// guarantee.
+/// A stream, parsing, or size-limit error is the final item of this field.
+/// Discard the multipart parser after receiving such an error.
 ///
 /// # Lifetime
 ///
@@ -422,7 +421,7 @@ impl Stream for Field<'_> {
         let mut read_stream = false;
         let mut needs_wake = false;
 
-        loop {
+        let error = loop {
             match state.buffer.read_field_data(
                 &state.field_boundary_bytes,
                 state.curr_field_name.as_deref(),
@@ -435,10 +434,10 @@ impl Stream for Field<'_> {
                         .saturating_add(bytes.len() as u64);
 
                     if state.curr_field_size_counter > state.curr_field_size_limit {
-                        return Poll::Ready(Some(Err(Error::FieldSizeExceeded {
+                        break Error::FieldSizeExceeded {
                             limit: state.curr_field_size_limit,
                             field_name: state.curr_field_name.clone(),
-                        })));
+                        };
                     }
 
                     if done {
@@ -452,7 +451,7 @@ impl Stream for Field<'_> {
                     read_stream = true;
                     match state.buffer.poll_stream(cx) {
                         Ok(wake) => needs_wake = wake,
-                        Err(err) => return Poll::Ready(Some(Err(err))),
+                        Err(err) => break err,
                     }
                 }
                 Ok(None) => {
@@ -461,8 +460,10 @@ impl Stream for Field<'_> {
                     }
                     return Poll::Pending;
                 }
-                Err(err) => return Poll::Ready(Some(Err(err))),
+                Err(err) => break err,
             }
-        }
+        };
+        self.done = true;
+        Poll::Ready(Some(Err(error)))
     }
 }
