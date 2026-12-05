@@ -1,10 +1,15 @@
 use std::convert::TryFrom;
 
+use bytes::Bytes;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use httparse::Header;
 
-pub fn convert_raw_headers_to_header_map(raw_headers: &[Header<'_>]) -> crate::Result<HeaderMap> {
+pub fn convert_raw_headers_to_header_map(
+    header_bytes: &Bytes,
+    raw_headers: &[Header<'_>],
+) -> crate::Result<HeaderMap> {
     let mut headers = HeaderMap::with_capacity(raw_headers.len());
+    let base = header_bytes.as_ptr().addr();
 
     for raw_header in raw_headers {
         let name = HeaderName::try_from(raw_header.name).map_err(|err| {
@@ -14,11 +19,19 @@ pub fn convert_raw_headers_to_header_map(raw_headers: &[Header<'_>]) -> crate::R
             }
         })?;
 
-        let value = HeaderValue::try_from(raw_header.value).map_err(|err| {
-            crate::Error::DecodeHeaderValue {
-                value: raw_header.value.to_owned(),
-                cause: err.into(),
-            }
+        let offset = raw_header.value.as_ptr().addr().wrapping_sub(base);
+        let value = if offset <= header_bytes.len()
+            && raw_header.value.len() <= header_bytes.len() - offset
+        {
+            HeaderValue::from_maybe_shared(
+                header_bytes.slice(offset..offset + raw_header.value.len()),
+            )
+        } else {
+            HeaderValue::try_from(raw_header.value)
+        }
+        .map_err(|err| crate::Error::DecodeHeaderValue {
+            value: raw_header.value.to_owned(),
+            cause: err.into(),
         })?;
 
         headers.append(name, value);

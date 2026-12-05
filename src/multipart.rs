@@ -160,9 +160,13 @@ impl<'r> Multipart<'r> {
         B: Into<String>,
     {
         let boundary = boundary.into();
-        let boundary_bytes = format!("{}{}", constants::BOUNDARY_EXT, boundary).into_bytes();
-        let field_boundary_bytes =
-            format!("{}{}{}", constants::CRLF, constants::BOUNDARY_EXT, boundary).into_bytes();
+        let mut field_boundary_bytes = Vec::with_capacity(
+            constants::CRLF.len() + constants::BOUNDARY_EXT.len() + boundary.len(),
+        );
+        field_boundary_bytes.extend_from_slice(constants::CRLF.as_bytes());
+        field_boundary_bytes.extend_from_slice(constants::BOUNDARY_EXT.as_bytes());
+        field_boundary_bytes.extend_from_slice(boundary.as_bytes());
+        let boundary_bytes = field_boundary_bytes[constants::CRLF.len()..].to_vec();
         let stream = stream
             .map_ok(Into::into)
             .map_err(|err| Error::StreamReadFailed(err.into()));
@@ -173,6 +177,8 @@ impl<'r> Multipart<'r> {
                     stream,
                     constraints.size_limit.whole_stream,
                     constraints.size_limit.boundary_padding,
+                    &boundary_bytes,
+                    &field_boundary_bytes,
                 ),
                 boundary_bytes,
                 field_boundary_bytes,
@@ -369,28 +375,38 @@ impl<'r> Multipart<'r> {
     /// Returns an error if a previous field is still alive, the input stream
     /// cannot be read, the multipart data is malformed, or a configured
     /// constraint is violated.
+    #[allow(clippy::significant_drop_tightening)] // Keep a single lock guard across buffer check and stream poll.
     pub fn poll_next_field(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Field<'r>>>> {
-        let result = self.poll_next_field_from_buffer();
+        // The public polling entry point requires `&mut Multipart`, and
+        // `Field` is not `Clone`.
+        // Here, we are guaranteeing that the returned `Field` will be the
+        // _only_ field with access to the multipart parsing state. This ensures
+        // that lock failure can never occur while no `Field` is alive.
+        if Arc::strong_count(&self.state) != 1 {
+            return Poll::Ready(Err(Error::LockFailure));
+        }
+        let Ok(mut lock) = self.state.try_lock() else {
+            return Poll::Ready(Err(Error::LockFailure));
+        };
+
+        let result = Self::poll_next_field_from_buffer(&self.state, &mut lock);
         if result.is_ready() {
             return result;
         }
 
-        let Ok(mut lock) = self.state.try_lock() else {
-            return Poll::Ready(Err(Error::LockFailure));
-        };
         let buffered_len = lock.buffer.buf.len();
         let needs_wake = lock.buffer.poll_stream(cx)?;
         let has_new_input = lock.buffer.eof || lock.buffer.buf.len() != buffered_len;
-        drop(lock);
 
         // Read at most one nonempty chunk per poll. New data schedules another
         // poll if it is still insufficient; an upstream Pending registers its
         // own waker. EOF must be parsed immediately because it does not wake us.
         let result = if has_new_input {
-            self.poll_next_field_from_buffer()
+            Self::poll_next_field_from_buffer(&self.state, &mut lock)
         } else {
             Poll::Pending
         };
+        drop(lock);
         if result.is_pending() && needs_wake {
             cx.waker().wake_by_ref();
         }
@@ -398,22 +414,10 @@ impl<'r> Multipart<'r> {
     }
 
     #[allow(clippy::too_many_lines)] // The stages form one explicit parser state machine.
-    fn poll_next_field_from_buffer(&self) -> Poll<Result<Option<Field<'r>>>> {
-        // The public polling entry point requires `&mut Multipart`, and
-        // `Field` is not `Clone`.
-        // Here, we are guaranteeing that the returned `Field` will be the
-        // _only_ field with access to the multipart parsing state. This ensure
-        // that lock failure can never occur. This is effectively a dynamic
-        // version of passing an `&mut` of `self` to the `Field`.
-        if Arc::strong_count(&self.state) != 1 {
-            return Poll::Ready(Err(Error::LockFailure));
-        }
-
-        let Ok(mut lock) = self.state.try_lock() else {
-            return Poll::Ready(Err(Error::LockFailure));
-        };
-
-        let state = &mut *lock;
+    fn poll_next_field_from_buffer(
+        shared_state: &Arc<Mutex<MultipartState<'r>>>,
+        state: &mut MultipartState<'r>,
+    ) -> Poll<Result<Option<Field<'r>>>> {
         if state.stage == StreamingStage::Eof {
             return Poll::Ready(Ok(None));
         }
@@ -599,7 +603,7 @@ impl<'r> Multipart<'r> {
                     if consumed != header_bytes.len() {
                         return Poll::Ready(Err(Error::ReadHeaderFailed(httparse::Error::NewLine)));
                     }
-                    match helpers::convert_raw_headers_to_header_map(raw_headers) {
+                    match helpers::convert_raw_headers_to_header_map(&header_bytes, raw_headers) {
                         Ok(headers) => headers,
                         Err(err) => {
                             return Poll::Ready(Err(err));
@@ -637,8 +641,12 @@ impl<'r> Multipart<'r> {
                 }));
             }
 
-            drop(lock); // The lock will be dropped anyway, but let's be explicit.
-            let field = Field::new(self.state.clone(), headers, field_idx, content_disposition);
+            let field = Field::new(
+                Arc::clone(shared_state),
+                headers,
+                field_idx,
+                content_disposition,
+            );
             return Poll::Ready(Ok(Some(field)));
         }
 
