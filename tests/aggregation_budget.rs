@@ -58,3 +58,27 @@ async fn aggregation_bounds_work_and_wakes_before_continuing() {
         }
     }
 }
+
+#[tokio::test]
+async fn aggregation_does_not_yield_after_completed_final_chunk_at_budget_boundary() {
+    let mut chunks = vec![Ok::<_, Infallible>(Bytes::from_static(
+        b"--B\r\nContent-Disposition: form-data; name=x\r\n\r\n",
+    ))];
+    for _ in 0..31 {
+        chunks.push(Ok(Bytes::from_static(b"x")));
+    }
+    chunks.push(Ok(Bytes::from_static(b"x\r\n--B--\r\n")));
+
+    let mut parser = Multipart::new(stream::iter(chunks), "B");
+    let field = parser.next_field().await.unwrap().unwrap();
+    let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
+    let waker = Waker::from(scheduled.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(field.bytes());
+
+    let Poll::Ready(Ok(bytes)) = future.as_mut().poll(&mut cx) else {
+        panic!("32nd chunk completed the field and should finish without yielding");
+    };
+    assert_eq!(bytes.as_ref(), &[b'x'; 32]);
+    assert_eq!(scheduled.0.load(Ordering::Relaxed), 0);
+}
