@@ -80,6 +80,28 @@ pub enum Error {
     DecodeJson(serde_json::Error),
 }
 
+impl Error {
+    /// Returns `true` when this error was caused by exceeding a configured
+    /// size or field-count limit.
+    ///
+    /// HTTP servers typically map these errors to `413 Content Too Large`
+    /// (`StatusCode::PAYLOAD_TOO_LARGE`). Note that [`Self::StreamReadFailed`]
+    /// returns `false` here; inspect [`std::error::Error::source`] if the
+    /// upstream body stream enforces its own length limit.
+    #[must_use]
+    pub const fn is_limit_exceeded(&self) -> bool {
+        matches!(
+            self,
+            Self::FieldSizeExceeded { .. }
+                | Self::StreamSizeExceeded { .. }
+                | Self::PreambleSizeExceeded { .. }
+                | Self::HeadersSizeExceeded { .. }
+                | Self::BoundaryPaddingSizeExceeded { .. }
+                | Self::FieldCountExceeded { .. }
+        )
+    }
+}
+
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -284,5 +306,42 @@ mod tests {
             format!("{error:?}"),
             "ReadHeaderFailed(HeaderName)".to_owned()
         );
+    }
+
+    #[test]
+    fn is_limit_exceeded_matches_only_resource_limit_variants() {
+        for limit_error in [
+            Error::FieldSizeExceeded {
+                limit: 1,
+                field_name: None,
+            },
+            Error::StreamSizeExceeded { limit: 1 },
+            Error::PreambleSizeExceeded { limit: 1 },
+            Error::HeadersSizeExceeded { limit: 1 },
+            Error::BoundaryPaddingSizeExceeded { limit: 1 },
+            Error::FieldCountExceeded { limit: 1 },
+        ] {
+            assert!(limit_error.is_limit_exceeded(), "{limit_error:?}");
+        }
+
+        for non_limit_error in [
+            Error::UnknownField { field_name: None },
+            Error::IncompleteFieldData { field_name: None },
+            Error::IncompleteHeaders,
+            Error::ReadHeaderFailed(httparse::Error::NewLine),
+            Error::IncompleteStream,
+            Error::StreamReadFailed(std::io::Error::other("io").into()),
+            Error::LockFailure,
+            Error::NoMultipart,
+            Error::InvalidContentType {
+                content_type: String::new(),
+            },
+            Error::NoBoundary,
+            Error::InvalidBoundary {
+                boundary: String::new(),
+            },
+        ] {
+            assert!(!non_limit_error.is_limit_exceeded(), "{non_limit_error:?}");
+        }
     }
 }

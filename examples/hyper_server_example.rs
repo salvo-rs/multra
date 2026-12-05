@@ -35,12 +35,7 @@ async fn handle(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infalli
 
 fn multipart_error_response(error: &Error) -> Response<Full<Bytes>> {
     let status = match error {
-        Error::FieldSizeExceeded { .. }
-        | Error::StreamSizeExceeded { .. }
-        | Error::PreambleSizeExceeded { .. }
-        | Error::HeadersSizeExceeded { .. }
-        | Error::BoundaryPaddingSizeExceeded { .. }
-        | Error::FieldCountExceeded { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+        err if err.is_limit_exceeded() => StatusCode::PAYLOAD_TOO_LARGE,
         Error::UnknownField { .. }
         | Error::IncompleteFieldData { .. }
         | Error::IncompleteHeaders
@@ -51,6 +46,7 @@ fn multipart_error_response(error: &Error) -> Response<Full<Bytes>> {
         | Error::StreamReadFailed(_)
         | Error::NoMultipart
         | Error::DecodeContentType(_)
+        | Error::InvalidContentType { .. }
         | Error::NoBoundary
         | Error::InvalidBoundary { .. } => StatusCode::BAD_REQUEST,
         #[cfg(feature = "json")]
@@ -148,6 +144,14 @@ mod tests {
             Error::IncompleteStream,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::StreamReadFailed(std::io::Error::other("request body failed").into()),
+            Error::NoMultipart,
+            Error::InvalidContentType {
+                content_type: "multipart/form-data; boundary=".to_owned(),
+            },
+            Error::NoBoundary,
+            Error::InvalidBoundary {
+                boundary: String::new(),
+            },
         ] {
             assert_eq!(
                 multipart_error_response(&error).status(),
