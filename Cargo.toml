@@ -2,7 +2,6 @@
 name = "multra"
 version = "1.3.1"
 description = "An async parser for `multipart/form-data` content-type in Rust."
-homepage = "https://github.com/salvo-rs/multra"
 repository = "https://github.com/salvo-rs/multra"
 keywords = ["multipart", "multipart-formdata", "multipart-uploads", "async", "formdata"]
 categories = ["asynchronous", "web-programming"]
