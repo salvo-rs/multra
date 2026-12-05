@@ -5,6 +5,7 @@ use crate::{Error, Result};
 /// The semantic parameters are independent of `mime`'s restricted wire parser.
 #[derive(Debug)]
 pub struct ContentType<'a> {
+    raw: &'a [u8],
     pub(crate) essence: mime::Mime,
     parameters: Vec<(&'a str, Cow<'a, [u8]>)>,
 }
@@ -58,6 +59,7 @@ impl<'a> ContentType<'a> {
         }
 
         Ok(Self {
+            raw: value,
             essence,
             parameters,
         })
@@ -81,6 +83,14 @@ impl<'a> ContentType<'a> {
         if self.parameters.is_empty() {
             return Some(self.essence.clone());
         }
+        if let Ok(raw_str) = std::str::from_utf8(self.raw)
+            && !raw_str.contains('\\')
+            && let Ok(mime) = raw_str.parse::<mime::Mime>()
+            && mime_matches_parameters(&mime, &self.parameters)
+        {
+            return Some(mime);
+        }
+
         let mut normalized = self.essence.to_string();
         for (name, value) in &self.parameters {
             let value = std::str::from_utf8(value).ok()?;
@@ -101,23 +111,23 @@ impl<'a> ContentType<'a> {
             }
         }
         let mime = normalized.parse::<mime::Mime>().ok()?;
-        if mime.params().count() != self.parameters.len()
-            || !mime
-                .params()
-                .zip(&self.parameters)
-                .all(|((name, value), (key, expected))| {
-                    name.as_str().eq_ignore_ascii_case(key)
-                        && if key.eq_ignore_ascii_case("charset") {
-                            value.as_str().as_bytes().eq_ignore_ascii_case(expected)
-                        } else {
-                            value.as_str().as_bytes() == expected.as_ref()
-                        }
-                })
-        {
-            return None;
-        }
-        Some(mime)
+        mime_matches_parameters(&mime, &self.parameters).then_some(mime)
     }
+}
+
+fn mime_matches_parameters(mime: &mime::Mime, parameters: &[(&str, Cow<'_, [u8]>)]) -> bool {
+    mime.params().count() == parameters.len()
+        && mime
+            .params()
+            .zip(parameters)
+            .all(|((name, value), (key, expected))| {
+                name.as_str().eq_ignore_ascii_case(key)
+                    && if key.eq_ignore_ascii_case("charset") {
+                        value.as_str().as_bytes().eq_ignore_ascii_case(expected)
+                    } else {
+                        value.as_str().as_bytes() == expected.as_ref()
+                    }
+            })
 }
 
 struct Parser<'a> {

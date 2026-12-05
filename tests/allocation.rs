@@ -143,4 +143,37 @@ async fn stage_limits_do_not_copy_oversized_source_chunks() {
     assert!(multipart.next_field().await.unwrap().is_none());
     drop(multipart);
     assert!(body.iter().all(|byte| *byte == b'x'));
+
+    assert_partial_boundary_overlap_stays_small(HUGE).await;
+}
+
+async fn assert_partial_boundary_overlap_stays_small(huge: usize) {
+    // A trailing `\r` in one field chunk must resolve against a tiny prefix of
+    // the next large chunk rather than copying 16 KiB of payload.
+    let first_chunk =
+        Bytes::from_static(b"--B\r\nContent-Disposition: form-data; name=f\r\n\r\nprefix\r");
+    let mut second_data = vec![b'x'; huge];
+    second_data.extend_from_slice(b"\r\n--B--\r\n");
+    let second_chunk = Bytes::from(second_data);
+    let retained_second = second_chunk.clone();
+    let source = stream::iter([Ok::<_, Infallible>(first_chunk), Ok(second_chunk)]);
+    let mut multipart = Multipart::new(source, "B");
+    let mut field = multipart.next_field().await.unwrap().unwrap();
+    assert_eq!(field.chunk().await.unwrap().unwrap(), "prefix");
+
+    LARGEST_REQUEST.store(0, Ordering::Relaxed);
+    TRACK.store(true, Ordering::Relaxed);
+    let mut total_len = 6;
+    while let Some(chunk) = field.chunk().await.unwrap() {
+        total_len += chunk.len();
+    }
+    TRACK.store(false, Ordering::Relaxed);
+    let largest = LARGEST_REQUEST.load(Ordering::Relaxed);
+
+    assert_eq!(total_len, 7 + huge);
+    assert!(
+        largest < 1024,
+        "partial boundary overlap allocated {largest} bytes while streaming"
+    );
+    drop(retained_second);
 }
