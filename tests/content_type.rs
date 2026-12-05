@@ -45,6 +45,30 @@ fn malformed_content_type_parameters_are_rejected() {
     }
 }
 
+#[test]
+fn duplicate_boundary_parameters_are_rejected() {
+    for value in [
+        "multipart/form-data; boundary=FIRST; boundary=SECOND",
+        "multipart/form-data; BOUNDARY=FIRST; boundary=SECOND",
+        "multipart/form-data; boundary=SAME; boundary=SAME",
+        "multipart/form-data; boundary=\"FIRST\"; note=\"boundary=ignored\"; BOUNDARY=\"SECOND\"",
+        "multipart/form-data; boundary=\"invalid@\"; boundary=VALID",
+    ] {
+        assert_eq!(
+            parse_boundary(value),
+            Err(Error::InvalidContentType {
+                content_type: value.to_owned(),
+            }),
+            "{value:?}"
+        );
+    }
+
+    assert_eq!(
+        parse_boundary("multipart/form-data; note=\"boundary=ignored\"; boundary=REAL"),
+        Ok("REAL".to_owned())
+    );
+}
+
 fn data(content_type: &str) -> Vec<u8> {
     data_bytes(content_type.as_bytes())
 }

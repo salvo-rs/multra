@@ -63,11 +63,17 @@ impl<'a> ContentType<'a> {
         })
     }
 
-    pub(crate) fn get_param(&self, name: &str) -> Option<&str> {
+    pub(crate) fn params_named<'s>(&'s self, name: &str) -> impl Iterator<Item = &'s [u8]> {
         self.parameters
             .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .and_then(|(_, value)| std::str::from_utf8(value).ok())
+            .filter(move |(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_ref())
+    }
+
+    pub(crate) fn get_param(&self, name: &str) -> Option<&str> {
+        self.params_named(name)
+            .next()
+            .and_then(|value| std::str::from_utf8(value).ok())
     }
 
     /// Return a Mime only if it can preserve every semantic parameter.
