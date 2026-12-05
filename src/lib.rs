@@ -5,7 +5,7 @@
 //! `AsyncRead` reader as a source, so that it can be plugged into any async
 //! Rust environment e.g. any async server.
 //!
-//! To enable trace logging via the `log` crate, enable the `log` feature.
+//! To enable trace instrumentation, enable the `tracing` or `log` feature.
 //!
 //! # Examples
 //!
@@ -133,12 +133,20 @@ pub use field::Field;
 pub use multipart::Multipart;
 pub use size_limit::SizeLimit;
 
-#[cfg(feature = "log")]
+#[cfg(all(feature = "log", feature = "tracing"))]
+use log as _;
+
+#[cfg(feature = "tracing")]
+macro_rules! trace {
+    ($($t:tt)*) => (::tracing::trace!($($t)*););
+}
+
+#[cfg(all(feature = "log", not(feature = "tracing")))]
 macro_rules! trace {
     ($($t:tt)*) => (::log::trace!($($t)*););
 }
 
-#[cfg(not(feature = "log"))]
+#[cfg(not(any(feature = "log", feature = "tracing")))]
 macro_rules! trace {
     ($($t:tt)*) => {};
 }
