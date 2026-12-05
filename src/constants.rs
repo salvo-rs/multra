@@ -7,6 +7,7 @@ pub const DEFAULT_BOUNDARY_PADDING_SIZE_LIMIT: u64 = 8 * 1024;
 // independently of the whole-stream limit and configurable through
 // `SizeLimit::preamble`.
 pub const DEFAULT_PREAMBLE_SIZE_LIMIT: u64 = 32 * 1024;
+pub const DEFAULT_EPILOGUE_SIZE_LIMIT: u64 = u64::MAX;
 
 pub const MAX_HEADERS: usize = 32;
 pub const BOUNDARY_EXT: &str = "--";

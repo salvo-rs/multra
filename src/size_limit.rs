@@ -10,6 +10,7 @@ use crate::constants;
 pub struct SizeLimit {
     pub(crate) whole_stream: u64,
     pub(crate) preamble: u64,
+    pub(crate) epilogue: u64,
     pub(crate) per_field: u64,
     pub(crate) headers: u64,
     pub(crate) boundary_padding: u64,
@@ -43,6 +44,17 @@ impl SizeLimit {
     /// preamble, but MIME permits one before the first boundary.
     pub const fn preamble(mut self, limit: u64) -> Self {
         self.preamble = limit;
+        self
+    }
+
+    /// Sets the size limit for data after the closing multipart boundary.
+    ///
+    /// By default (`u64::MAX`), epilogue size is not bounded independently of
+    /// [`Self::whole_stream`]. Setting a finite limit causes iteration to read
+    /// to EOF after the closing boundary and return
+    /// [`crate::Error::EpilogueSizeExceeded`] if trailing bytes exceed `limit`.
+    pub const fn epilogue(mut self, limit: u64) -> Self {
+        self.epilogue = limit;
         self
     }
 
@@ -92,6 +104,7 @@ impl Default for SizeLimit {
         Self {
             whole_stream: constants::DEFAULT_WHOLE_STREAM_SIZE_LIMIT,
             preamble: constants::DEFAULT_PREAMBLE_SIZE_LIMIT,
+            epilogue: constants::DEFAULT_EPILOGUE_SIZE_LIMIT,
             per_field: constants::DEFAULT_PER_FIELD_SIZE_LIMIT,
             headers: constants::DEFAULT_HEADERS_SIZE_LIMIT,
             boundary_padding: constants::DEFAULT_BOUNDARY_PADDING_SIZE_LIMIT,

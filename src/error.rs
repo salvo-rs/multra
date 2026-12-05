@@ -44,6 +44,10 @@ pub enum Error {
     /// limit.
     PreambleSizeExceeded { limit: u64 },
 
+    /// The data after the closing multipart boundary exceeded the maximum
+    /// limit.
+    EpilogueSizeExceeded { limit: u64 },
+
     /// The incoming field headers exceeded the maximum limit.
     HeadersSizeExceeded { limit: u64 },
 
@@ -95,6 +99,7 @@ impl Error {
             Self::FieldSizeExceeded { .. }
                 | Self::StreamSizeExceeded { .. }
                 | Self::PreambleSizeExceeded { .. }
+                | Self::EpilogueSizeExceeded { .. }
                 | Self::HeadersSizeExceeded { .. }
                 | Self::BoundaryPaddingSizeExceeded { .. }
                 | Self::FieldCountExceeded { .. }
@@ -128,6 +133,9 @@ impl Display for Error {
             }
             Self::PreambleSizeExceeded { limit } => {
                 write!(f, "multipart preamble exceeded limit: {limit} bytes")
+            }
+            Self::EpilogueSizeExceeded { limit } => {
+                write!(f, "multipart epilogue exceeded limit: {limit} bytes")
             }
             Self::HeadersSizeExceeded { limit } => {
                 write!(f, "field headers exceeded limit: {limit} bytes")
@@ -178,6 +186,7 @@ impl std::error::Error for Error {
             | Self::FieldSizeExceeded { .. }
             | Self::StreamSizeExceeded { .. }
             | Self::PreambleSizeExceeded { .. }
+            | Self::EpilogueSizeExceeded { .. }
             | Self::HeadersSizeExceeded { .. }
             | Self::BoundaryPaddingSizeExceeded { .. }
             | Self::FieldCountExceeded { .. }
@@ -236,6 +245,10 @@ impl PartialEq for Error {
             | (
                 Self::PreambleSizeExceeded { limit: left },
                 Self::PreambleSizeExceeded { limit: right },
+            )
+            | (
+                Self::EpilogueSizeExceeded { limit: left },
+                Self::EpilogueSizeExceeded { limit: right },
             )
             | (
                 Self::HeadersSizeExceeded { limit: left },
