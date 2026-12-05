@@ -61,6 +61,12 @@ jobs:
     - name: tests (no default features)
       run: cargo test --all --no-default-features
 
+    - name: check individual optional features
+      run: |
+        cargo check --no-default-features --features json
+        cargo check --no-default-features --features tokio-io
+        cargo check --no-default-features --features log
+
     - name: tests (all features)
       run: cargo test --all --all-features
 
@@ -116,9 +122,13 @@ jobs:
     - name: Install cargo-fuzz
       run: cargo install cargo-fuzz --locked
 
-    - name: Build fuzz target
-      run: cargo fuzz build fuzz_multipart_bytes
+    - name: Build fuzz targets
+      run: |
+        cargo fuzz build fuzz_multipart_bytes
+        cargo fuzz build fuzz_chunk_invariance
 
     - name: Run corpus and bounded mutations
-      timeout-minutes: 2
-      run: cargo fuzz run fuzz_multipart_bytes fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=60 -timeout=5 -max_len=16384
+      timeout-minutes: 3
+      run: |
+        cargo fuzz run fuzz_multipart_bytes fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
+        cargo fuzz run fuzz_chunk_invariance fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
