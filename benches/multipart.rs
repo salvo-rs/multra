@@ -74,7 +74,8 @@ fn cases() -> Vec<Case> {
     padding.extend_from_slice(b"\r\n");
 
     vec![
-        Case::new("single-large-field", large, usize::MAX),
+        Case::new("single-large-field", large.clone(), usize::MAX),
+        Case::new("chunked-8k-large-field", large, 8 * 1024),
         Case::new("many-small-fields", small, usize::MAX),
         Case::new("fragmented-header", headers, 1),
         Case::new("fragmented-padding", padding, 1),

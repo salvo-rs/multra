@@ -61,3 +61,19 @@ async fn preserves_blank_lines_in_field_data_at_every_input_split() {
         assert!(multipart.next_field().await.unwrap().is_none());
     }
 }
+
+#[tokio::test]
+async fn header_values_share_source_bytes_without_copying() {
+    let raw = Bytes::from_static(
+        b"--B\r\nContent-Disposition: form-data; name=\"f\"\r\nX-Shared: zero-copy-header-value\r\n\r\nbody\r\n--B--\r\n",
+    );
+    let base = raw.as_ptr().addr();
+    let end = base + raw.len();
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(raw)]), "B");
+    let field = multipart.next_field().await.unwrap().unwrap();
+    let header_ptr = field.headers()["x-shared"].as_bytes().as_ptr().addr();
+    assert!(
+        (base..end).contains(&header_ptr),
+        "expected X-Shared HeaderValue to slice source Bytes directly"
+    );
+}

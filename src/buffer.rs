@@ -1,11 +1,16 @@
 use std::fmt;
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::stream::Stream;
+use memchr::memmem::Finder;
 
 use crate::constants;
+
+static HEADER_DELIMITER_FINDER: LazyLock<Finder<'static>> =
+    LazyLock::new(|| Finder::new(constants::CRLF_CRLF.as_bytes()).into_owned());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BoundaryMatch {
@@ -86,6 +91,8 @@ pub struct StreamBuffer<'r> {
     boundary_padding_limit: u64,
     boundary_padding_scanned: usize,
     transport_padding_counter: u64,
+    first_boundary_finder: Finder<'static>,
+    field_boundary_finder: Finder<'static>,
     first_boundary_search_start: usize,
     header_search_start: usize,
     #[cfg(test)]
@@ -93,7 +100,13 @@ pub struct StreamBuffer<'r> {
 }
 
 impl<'r> StreamBuffer<'r> {
-    pub fn new<S>(stream: S, whole_stream_size_limit: u64, boundary_padding_limit: u64) -> Self
+    pub fn new<S>(
+        stream: S,
+        whole_stream_size_limit: u64,
+        boundary_padding_limit: u64,
+        boundary_bytes: &[u8],
+        field_boundary_bytes: &[u8],
+    ) -> Self
     where
         S: Stream<Item = Result<Bytes, crate::Error>> + Send + 'r,
     {
@@ -107,6 +120,8 @@ impl<'r> StreamBuffer<'r> {
             boundary_padding_limit,
             boundary_padding_scanned: 0,
             transport_padding_counter: 0,
+            first_boundary_finder: Finder::new(boundary_bytes).into_owned(),
+            field_boundary_finder: Finder::new(field_boundary_bytes).into_owned(),
             first_boundary_search_start: 0,
             header_search_start: 0,
             #[cfg(test)]
@@ -205,7 +220,7 @@ impl<'r> StreamBuffer<'r> {
             self.headers_scanned_bytes += haystack.len();
         }
 
-        if let Some(idx) = memchr::memmem::find(haystack, pattern) {
+        if let Some(idx) = HEADER_DELIMITER_FINDER.find(haystack) {
             let end = self.header_search_start + idx + pattern.len();
             self.header_search_start = 0;
             Some(self.buf.split_to(end))
@@ -218,8 +233,9 @@ impl<'r> StreamBuffer<'r> {
     }
 
     pub fn find_first_boundary(&mut self, pattern: &[u8]) -> Option<usize> {
+        debug_assert_eq!(pattern, self.first_boundary_finder.needle());
         let mut start = self.first_boundary_search_start;
-        while let Some(relative) = memchr::memmem::find(&self.buf[start..], pattern) {
+        while let Some(relative) = self.first_boundary_finder.find(&self.buf[start..]) {
             let index = start + relative;
             if index == 0 || (index >= 2 && &self.buf[index - 2..index] == b"\r\n") {
                 return Some(index);
@@ -279,9 +295,10 @@ impl<'r> StreamBuffer<'r> {
             return Ok(None);
         }
 
+        debug_assert_eq!(boundary, self.field_boundary_finder.needle());
         let b_len = boundary.len();
 
-        if let Some(idx) = memchr::memmem::find(&self.buf, boundary) {
+        if let Some(idx) = self.field_boundary_finder.find(&self.buf) {
             match match_boundary_suffix(
                 &self.buf,
                 idx + b_len,
@@ -347,6 +364,8 @@ mod tests {
             futures_util::stream::empty(),
             u64::MAX,
             crate::constants::DEFAULT_BOUNDARY_PADDING_SIZE_LIMIT,
+            b"--B",
+            b"\r\n--B",
         )
     }
 
