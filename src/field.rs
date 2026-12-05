@@ -176,11 +176,24 @@ impl<'r> Field<'r> {
 
         let mut this = self;
         while let Some(bytes) = this.chunk().await? {
+            if !bytes.is_empty() {
+                if let Some(first) = first_chunk.take() {
+                    buf.reserve(first.len().saturating_add(bytes.len()));
+                    buf.extend_from_slice(&first);
+                    buf.extend_from_slice(&bytes);
+                } else if buf.is_empty() {
+                    first_chunk = Some(bytes);
+                } else {
+                    buf.extend_from_slice(&bytes);
+                }
+            }
+
             chunks_since_yield += 1;
-            if chunks_since_yield == 32 {
+            if chunks_since_yield == 32 && !this.done {
                 // A ready source need not provide executor cooperation itself.
                 // Bound the work of this aggregation future independently of
-                // the per-poll budget of the individual Field stream reads.
+                // the per-poll budget of the individual Field stream reads,
+                // without yielding again once the final chunk has finished.
                 let mut yielded = false;
                 std::future::poll_fn(|cx| {
                     if yielded {
@@ -194,17 +207,6 @@ impl<'r> Field<'r> {
                 .await;
                 chunks_since_yield = 0;
             }
-            if bytes.is_empty() {
-                continue;
-            }
-            if let Some(first) = first_chunk.take() {
-                buf.reserve(first.len().saturating_add(bytes.len()));
-                buf.extend_from_slice(&first);
-            } else if buf.is_empty() {
-                first_chunk = Some(bytes);
-                continue;
-            }
-            buf.extend_from_slice(&bytes);
         }
 
         Ok(first_chunk.unwrap_or_else(|| buf.freeze()))
@@ -407,13 +409,13 @@ impl Stream for Field<'_> {
     type Item = Result<Bytes, Error>;
 
     #[allow(clippy::significant_drop_tightening)] // Parsing needs one guard for the full poll.
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.done {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.done {
             return Poll::Ready(None);
         }
 
-        let state = self.state.clone();
-        let Ok(mut lock) = state.try_lock() else {
+        let Ok(mut lock) = this.state.try_lock() else {
             return Poll::Ready(Some(Err(Error::LockFailure)));
         };
 
@@ -442,7 +444,7 @@ impl Stream for Field<'_> {
 
                     if done {
                         state.stage = StreamingStage::ReadingBoundary;
-                        self.done = true;
+                        this.done = true;
                     }
 
                     return Poll::Ready(Some(Ok(bytes)));
@@ -463,7 +465,8 @@ impl Stream for Field<'_> {
                 Err(err) => break err,
             }
         };
-        self.done = true;
+        drop(lock);
+        this.done = true;
         Poll::Ready(Some(Err(error)))
     }
 }
