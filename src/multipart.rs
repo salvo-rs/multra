@@ -95,6 +95,7 @@ pub struct MultipartState<'r> {
     pub(crate) curr_field_name: Option<String>,
     pub(crate) curr_field_size_limit: u64,
     pub(crate) curr_field_size_counter: u64,
+    pub(crate) epilogue_size_counter: u64,
     pub(crate) constraints: Constraints,
 }
 
@@ -187,6 +188,7 @@ impl<'r> Multipart<'r> {
                 curr_field_name: None,
                 curr_field_size_limit: constraints.size_limit.per_field,
                 curr_field_size_counter: 0,
+                epilogue_size_counter: 0,
                 constraints,
             })),
         }
@@ -547,7 +549,9 @@ impl<'r> Multipart<'r> {
 
             if &crlf_bytes[..] == constants::CRLF.as_bytes() {
                 if closing {
-                    state.stage = if state.constraints.size_limit.whole_stream == u64::MAX {
+                    state.stage = if state.constraints.size_limit.whole_stream == u64::MAX
+                        && state.constraints.size_limit.epilogue == u64::MAX
+                    {
                         StreamingStage::Eof
                     } else {
                         StreamingStage::ReadingEpilogue
@@ -651,10 +655,18 @@ impl<'r> Multipart<'r> {
         }
 
         if state.stage == StreamingStage::ReadingEpilogue {
-            // These bytes were counted when pulled from the source. Discard
-            // them before requesting another chunk so epilogue memory stays
-            // bounded by one upstream chunk rather than its total length.
+            let epilogue_limit = state.constraints.size_limit.epilogue;
+            state.epilogue_size_counter = state
+                .epilogue_size_counter
+                .saturating_add(state.buffer.buf.len() as u64);
+            // Discard buffered epilogue bytes before requesting another chunk so
+            // memory stays bounded by one upstream chunk rather than total length.
             state.buffer.buf.clear();
+            if state.epilogue_size_counter > epilogue_limit {
+                return Poll::Ready(Err(Error::EpilogueSizeExceeded {
+                    limit: epilogue_limit,
+                }));
+            }
             if state.buffer.eof {
                 state.stage = StreamingStage::Eof;
                 return Poll::Ready(Ok(None));

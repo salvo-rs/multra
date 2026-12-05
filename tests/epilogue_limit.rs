@@ -117,3 +117,65 @@ async fn finite_limit_propagates_epilogue_source_errors() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn independent_epilogue_limit_rejects_excess_trailing_bytes_at_every_split() {
+    for split in 0..=BODY.len() {
+        for epilogue_limit in [0_u64, 7] {
+            let source = stream::iter([
+                Ok::<_, Infallible>(Bytes::copy_from_slice(&BODY[..split])),
+                Ok(Bytes::copy_from_slice(&BODY[split..])),
+            ]);
+            let mut parser = Multipart::with_constraints(
+                source,
+                "B",
+                Constraints::new().size_limit(SizeLimit::new().epilogue(epilogue_limit)),
+            );
+            assert_eq!(
+                parser
+                    .next_field()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap(),
+                "v"
+            );
+            let err = parser.next_field().await.unwrap_err();
+            assert_eq!(
+                err,
+                Error::EpilogueSizeExceeded {
+                    limit: epilogue_limit
+                },
+                "split={split}, epilogue_limit={epilogue_limit}"
+            );
+            assert!(err.is_limit_exceeded());
+        }
+    }
+
+    for width in 1..=BODY.len() {
+        let source = stream::iter(
+            BODY.chunks(width)
+                .map(Bytes::copy_from_slice)
+                .map(Ok::<_, Infallible>),
+        );
+        let mut parser = Multipart::with_constraints(
+            source,
+            "B",
+            Constraints::new().size_limit(SizeLimit::new().epilogue(8)),
+        );
+        assert_eq!(
+            parser
+                .next_field()
+                .await
+                .unwrap()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+            "v"
+        );
+        assert!(parser.next_field().await.unwrap().is_none());
+    }
+}
