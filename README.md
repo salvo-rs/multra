@@ -21,6 +21,8 @@ Add this to your `Cargo.toml`:
 multra = "1"
 ```
 
+Optional features include `json`, `tokio-io`, `tracing`, and `log`.
+
 # Basic Example
 
 ```rust

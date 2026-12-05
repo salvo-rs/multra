@@ -19,10 +19,11 @@ features = ["all"]
 
 [features]
 default = []
-all = ["json", "tokio-io", "log"]
+all = ["json", "tokio-io", "log", "tracing"]
 json = ["serde", "serde_json"]
 tokio-io = ["tokio", "tokio-util"]
 log = ["dep:log"]
+tracing = ["dep:tracing"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -34,6 +35,7 @@ mime = "0.3.17"
 encoding_rs = "0.8.35"
 
 log = { version = "0.4.33", optional = true }
+tracing = { version = "0.1.41", default-features = false, optional = true }
 serde = { version = "1.0.228", optional = true }
 serde_json = { version = "1.0.150", optional = true }
 tokio = { version = "1.53.3", features = [], optional = true }
