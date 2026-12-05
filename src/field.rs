@@ -170,13 +170,38 @@ impl<'r> Field<'r> {
     /// Returns an error if the input stream cannot be read, the multipart data
     /// is malformed, or a configured size limit is exceeded.
     pub async fn bytes(self) -> crate::Result<Bytes> {
+        self.bytes_with_limit(u64::MAX).await
+    }
+
+    /// Collect the field data as [`Bytes`] up to `limit` bytes.
+    ///
+    /// Useful when a multipart stream permits large streamed file parts while
+    /// individual in-memory fields must stay bounded without enumerating every
+    /// field name in [`SizeLimit::for_field`](crate::SizeLimit::for_field).
+    /// Any stricter limit configured on the [`Multipart`](crate::Multipart)
+    /// instance still applies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FieldSizeExceeded`] if the collected field data exceeds
+    /// `limit` (before copying the excess chunk), or if reading the stream fails.
+    pub async fn bytes_with_limit(self, limit: u64) -> crate::Result<Bytes> {
         let mut first_chunk: Option<Bytes> = None;
         let mut buf = BytesMut::new();
+        let mut collected: u64 = 0;
         let mut chunks_since_yield = 0;
 
         let mut this = self;
         while let Some(bytes) = this.chunk().await? {
             if !bytes.is_empty() {
+                collected = collected.saturating_add(bytes.len() as u64);
+                if collected > limit {
+                    return Err(Error::FieldSizeExceeded {
+                        limit,
+                        field_name: this.content_disposition.field_name,
+                    });
+                }
+
                 if let Some(first) = first_chunk.take() {
                     buf.reserve(first.len().saturating_add(bytes.len()));
                     buf.extend_from_slice(&first);
@@ -289,7 +314,23 @@ impl<'r> Field<'r> {
     /// details please see [`serde_json::from_slice`].
     #[cfg(feature = "json")]
     pub async fn json<T: DeserializeOwned>(self) -> crate::Result<T> {
-        serde_json::from_slice(&self.bytes().await?).map_err(Error::DecodeJson)
+        self.json_with_limit(u64::MAX).await
+    }
+
+    /// Try to deserialize the field data as JSON after collecting at most
+    /// `limit` bytes.
+    ///
+    /// # Optional
+    ///
+    /// This requires the optional `json` feature to be enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or
+    /// [`Error::DecodeJson`] if the collected bytes cannot be deserialized as `T`.
+    #[cfg(feature = "json")]
+    pub async fn json_with_limit<T: DeserializeOwned>(self, limit: u64) -> crate::Result<T> {
+        serde_json::from_slice(&self.bytes_with_limit(limit).await?).map_err(Error::DecodeJson)
     }
 
     /// Get the full field data as text.
@@ -329,6 +370,16 @@ impl<'r> Field<'r> {
         self.text_with_charset("utf-8").await
     }
 
+    /// Get the full field data as text up to `limit` raw bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or an
+    /// error if the stream cannot be read completely.
+    pub async fn text_with_limit(self, limit: u64) -> crate::Result<String> {
+        self.text_with_charset_and_limit("utf-8", limit).await
+    }
+
     /// Get the full field data as text given a specific encoding.
     ///
     /// This method decodes the field data with `BOM sniffing` and with
@@ -365,13 +416,29 @@ impl<'r> Field<'r> {
     ///
     /// Returns an error if the field cannot be read completely.
     pub async fn text_with_charset(self, default_encoding: &str) -> crate::Result<String> {
+        self.text_with_charset_and_limit(default_encoding, u64::MAX)
+            .await
+    }
+
+    /// Get the full field data as text given a fallback encoding, collecting at
+    /// most `limit` raw bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or an
+    /// error if the stream cannot be read completely.
+    pub async fn text_with_charset_and_limit(
+        self,
+        default_encoding: &str,
+        limit: u64,
+    ) -> crate::Result<String> {
         let encoding_name = self
             .content_type_charset
             .as_deref()
             .unwrap_or(default_encoding);
 
         let encoding = Encoding::for_label(encoding_name.as_bytes()).unwrap_or(UTF_8);
-        let bytes = self.bytes().await?;
+        let bytes = self.bytes_with_limit(limit).await?;
         Ok(encoding.decode(&bytes).0.into_owned())
     }
 

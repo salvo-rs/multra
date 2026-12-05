@@ -156,3 +156,90 @@ async fn large_chunks_after_partial_headers_preserve_all_fields() {
         }
     }
 }
+
+#[tokio::test]
+async fn bounded_field_aggregation_enforces_call_site_limits() {
+    let body = Bytes::from_static(
+        b"--X\r\nContent-Disposition: form-data; name=\"small\"\r\nContent-Type: text/plain; charset=windows-1252\r\n\r\n\xe9!\r\n--X\r\nContent-Disposition: form-data; name=\"too_big\"\r\n\r\n0123456789\r\n--X--\r\n",
+    );
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X");
+    let first = multipart.next_field().await.unwrap().unwrap();
+    assert_eq!(
+        first.text_with_charset_and_limit("utf-8", 2).await.unwrap(),
+        "\u{e9}!"
+    );
+    let second = multipart.next_field().await.unwrap().unwrap();
+    assert_eq!(
+        second.text_with_limit(5).await,
+        Err(Error::FieldSizeExceeded {
+            limit: 5,
+            field_name: Some("too_big".to_owned()),
+        })
+    );
+
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X");
+    assert_eq!(
+        multipart
+            .next_field()
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes_with_limit(2)
+            .await
+            .unwrap(),
+        &b"\xe9!"[..]
+    );
+    assert_eq!(
+        multipart
+            .next_field()
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes_with_limit(9)
+            .await,
+        Err(Error::FieldSizeExceeded {
+            limit: 9,
+            field_name: Some("too_big".to_owned()),
+        })
+    );
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn json_with_limit_rejects_oversized_payload_before_deserializing() {
+    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+    struct Item {
+        id: u32,
+    }
+
+    let body = Bytes::from_static(
+        b"--X\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n{\"id\":7}\r\n--X--\r\n",
+    );
+    let mut ok_parser = Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X");
+    assert_eq!(
+        ok_parser
+            .next_field()
+            .await
+            .unwrap()
+            .unwrap()
+            .json_with_limit::<Item>(8)
+            .await
+            .unwrap(),
+        Item { id: 7 }
+    );
+
+    let mut err_parser = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X");
+    assert_eq!(
+        err_parser
+            .next_field()
+            .await
+            .unwrap()
+            .unwrap()
+            .json_with_limit::<Item>(7)
+            .await,
+        Err(Error::FieldSizeExceeded {
+            limit: 7,
+            field_name: Some("meta".to_owned()),
+        })
+    );
+}
