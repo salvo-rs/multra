@@ -18,8 +18,11 @@ cargo +nightly fuzz run $target -j $n
 For a bounded smoke run against the checked-in corpus:
 
 ```sh
-cargo +nightly fuzz run fuzz_multipart_bytes fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=60 -timeout=5 -max_len=16384
+cargo +nightly fuzz run fuzz_multipart_bytes fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
+cargo +nightly fuzz run fuzz_chunk_invariance fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
 ```
+
+`fuzz_chunk_invariance` additionally exercises `multra::parse_boundary` and verifies that parsing a whole body produces the exact same field sequence, headers, decoded metadata, and bytes/text as parsing arbitrary non-uniform chunk splits interspersed with empty chunks.
 
 CI builds the target separately, then runs this command with a two-minute step
 deadline. `-timeout=5` detects a single input stuck inside a parser poll; the
