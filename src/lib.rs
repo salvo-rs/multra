@@ -207,16 +207,27 @@ fn validate_boundary(boundary: &str) -> Result<()> {
 /// # Errors
 ///
 /// Returns an error if the value is not a valid `multipart/form-data` content
-/// type, has no boundary parameter, or contains an invalid boundary.
+/// type, has no boundary parameter, repeats the boundary parameter, or contains
+/// an invalid boundary.
 pub fn parse_boundary<T: AsRef<str>>(content_type: T) -> Result<String> {
-    let parsed = content_type::ContentType::parse(content_type.as_ref())?;
+    let raw_content_type = content_type.as_ref();
+    let parsed = content_type::ContentType::parse(raw_content_type)?;
     let m = &parsed.essence;
 
     if !(m.type_() == mime::MULTIPART && m.subtype() == mime::FORM_DATA && m.suffix().is_none()) {
         return Err(Error::NoMultipart);
     }
 
-    let boundary = parsed.get_param("boundary").ok_or(Error::NoBoundary)?;
+    let mut boundaries = parsed.params_named("boundary");
+    let raw_boundary = boundaries.next().ok_or(Error::NoBoundary)?;
+    if boundaries.next().is_some() {
+        return Err(Error::InvalidContentType {
+            content_type: raw_content_type.to_owned(),
+        });
+    }
+    let boundary = std::str::from_utf8(raw_boundary).map_err(|_| Error::InvalidBoundary {
+        boundary: String::from_utf8_lossy(raw_boundary).into_owned(),
+    })?;
     validate_boundary(boundary)?;
 
     Ok(boundary.to_owned())
