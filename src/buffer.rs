@@ -90,6 +90,8 @@ pub struct StreamBuffer<'r> {
     pub(crate) stream_size_counter: u64,
     boundary_padding_limit: u64,
     boundary_padding_scanned: usize,
+    verified_padding_len: Option<usize>,
+    awaiting_field_delimiter: bool,
     transport_padding_counter: u64,
     first_boundary_finder: Finder<'static>,
     field_boundary_finder: Finder<'static>,
@@ -119,6 +121,8 @@ impl<'r> StreamBuffer<'r> {
             stream_size_counter: 0,
             boundary_padding_limit,
             boundary_padding_scanned: 0,
+            verified_padding_len: None,
+            awaiting_field_delimiter: false,
             transport_padding_counter: 0,
             first_boundary_finder: Finder::new(boundary_bytes).into_owned(),
             field_boundary_finder: Finder::new(field_boundary_bytes).into_owned(),
@@ -188,9 +192,15 @@ impl<'r> StreamBuffer<'r> {
         }
 
         // Join only a bounded prefix to an incomplete header or delimiter.
-        // Once the buffer empties, the remaining source data can be adopted
-        // whole, without splitting large field bodies into small copies.
-        let append_len = data.len().min(16 * 1024);
+        // In field data, `self.buf` only holds an unresolved boundary prefix or
+        // partial padding, so coalescing a small overlap resolves split markers
+        // without copying 16 KiB out of large payload chunks.
+        let coalesce_limit = if self.awaiting_field_delimiter {
+            self.field_boundary_finder.needle().len().saturating_add(64)
+        } else {
+            16 * 1024
+        };
+        let append_len = data.len().min(coalesce_limit);
         let mut buf = std::mem::take(&mut self.buf)
             .try_into_mut()
             .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()));
@@ -213,6 +223,8 @@ impl<'r> StreamBuffer<'r> {
     }
 
     pub fn read_headers(&mut self) -> Option<Bytes> {
+        self.verified_padding_len = None;
+        self.awaiting_field_delimiter = false;
         let pattern = constants::CRLF_CRLF.as_bytes();
         let haystack = &self.buf[self.header_search_start..];
         #[cfg(test)]
@@ -233,6 +245,8 @@ impl<'r> StreamBuffer<'r> {
     }
 
     pub fn find_first_boundary(&mut self, pattern: &[u8]) -> Option<usize> {
+        self.verified_padding_len = None;
+        self.awaiting_field_delimiter = false;
         debug_assert_eq!(pattern, self.first_boundary_finder.needle());
         let mut start = self.first_boundary_search_start;
         while let Some(relative) = self.first_boundary_finder.find(&self.buf[start..]) {
@@ -259,6 +273,13 @@ impl<'r> StreamBuffer<'r> {
     }
 
     pub fn advance_past_transport_padding(&mut self) -> crate::Result<bool> {
+        self.awaiting_field_delimiter = false;
+        if let Some(padding_len) = self.verified_padding_len.take() {
+            self.advance(padding_len);
+            self.transport_padding_counter = 0;
+            return Ok(!self.buf.is_empty());
+        }
+
         let mut padding_len = 0;
         for byte in &self.buf {
             if *byte != b' ' && *byte != b'\t' {
@@ -285,6 +306,7 @@ impl<'r> StreamBuffer<'r> {
         boundary: &[u8],
         field_name: Option<&str>,
     ) -> crate::Result<Option<(bool, Bytes)>> {
+        self.awaiting_field_delimiter = false;
         trace!("finding next field: {:?}", field_name);
         if self.buf.is_empty() && self.eof {
             trace!("empty buffer && EOF");
@@ -307,6 +329,7 @@ impl<'r> StreamBuffer<'r> {
                 self.boundary_padding_limit,
             )? {
                 BoundaryMatch::Valid => {
+                    self.verified_padding_len = Some(self.boundary_padding_scanned);
                     self.boundary_padding_scanned = 0;
                     trace!("new field found at {}", idx);
                     let bytes = self.buf.split_to(idx);
@@ -317,6 +340,7 @@ impl<'r> StreamBuffer<'r> {
                     return Ok(Some((true, bytes)));
                 }
                 BoundaryMatch::Partial => {
+                    self.awaiting_field_delimiter = true;
                     if idx == 0 {
                         return Ok(None);
                     }
@@ -338,6 +362,7 @@ impl<'r> StreamBuffer<'r> {
 
         let preserve_len = partial_boundary_suffix_len(&self.buf, boundary);
         let readable_len = self.buf.len().saturating_sub(preserve_len);
+        self.awaiting_field_delimiter = preserve_len > 0;
 
         if readable_len == 0 {
             Ok(None)
