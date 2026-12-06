@@ -1,5 +1,63 @@
 # Changelog
 
+## 2.0.0 - 2026-12-06
+
+### Breaking changes
+
+- Replaced `Arc<Mutex<MultipartState<'r>>>` and boxed `dyn Stream + Send` with
+  a zero-lock generic `Multipart<S>` and exclusively borrowed `Field<'a, S>`.
+  Single-active-field exclusivity is now enforced at compile time, removing
+  `Error::LockFailure` and enabling `!Send` streams on single-threaded
+  executors such as `tokio::task::LocalSet`. (#53)
+- Adopted secure finite defaults in `Constraints::default()` and
+  `SizeLimit::default()`: 16 MiB whole stream, 8 MiB per field, 32 KiB preamble
+  and epilogue, 64 KiB field headers, 8 KiB boundary transport padding, and
+  1024 fields. Added `SizeLimit::unbounded()`, `Constraints::unbounded()`, and
+  `Constraints::unlimited_fields()` for explicit opt-out. (#53)
+- `Multipart::new`, `Multipart::with_constraints`, `Multipart::with_reader`,
+  and `Multipart::with_reader_and_constraints` now validate the boundary and
+  return `Result<Self>`; removed the duplicate `try_*` constructors. (#53)
+- Omitted spurious trailing 0-byte `Bytes` chunks when a field delimiter
+  resolves at the start of a subsequent chunk. (#53)
+- Split invalid boundary delimiter suffixes (`--boundary-junk`,
+  `--boundary--junk`) into `Error::MalformedDelimiter`, reserving
+  `Error::IncompleteStream` for genuine EOF truncation. (#53)
+
+### Security and correctness
+
+- Added `Error::is_limit_exceeded()` for consistent HTTP `413` classification,
+  fixed `Error::InvalidContentType` mapping in the Hyper example, and removed
+  redundant `package.homepage` from `Cargo.toml`. (#43)
+- Rejected duplicate `boundary` parameters in `parse_boundary()` to prevent
+  proxy/backend boundary smuggling, and mapped non-UTF-8 raw boundary octets to
+  `Error::InvalidBoundary`. (#44)
+- Required the `form-data` disposition type (RFC 7578 Section 4.2), rejected
+  unclosed or trailing-junk quoted parameters in `Content-Disposition`, and
+  preserved raw `obs-text` (`0x80..=0xFF`) octets via ISO-8859-1 mapping so
+  filenames are not silently dropped. (#45)
+- Added `SizeLimit::epilogue()` and `Error::EpilogueSizeExceeded`. (#48)
+- Added call-site bounded aggregation methods on `Field`: `bytes_with_limit`,
+  `text_with_limit`, `text_with_charset_and_limit`, and `json_with_limit`. (#49)
+
+### Performance and diagnostics
+
+- Precompiled SIMD `memchr::memmem::Finder` instances, sliced `HeaderValue`
+  zero-copy via `HeaderValue::from_maybe_shared`, and coalesced polling
+  overhead. (#46)
+- Eliminated per-poll `Arc::clone` in `Field::poll_next` and skipped trailing
+  cooperative yields after the final chunk in `Field::bytes`. (#47)
+- Reduced partial-boundary overlap coalescing copies from 16 KiB to
+  `boundary_len + 64`, cached verified transport padding length for `O(1)`
+  advancement, and fast-pathed standard `Content-Type` to `mime::Mime` parsing.
+  (#50)
+- Batched up to 32 ready chunks per poll when discarding dropped unread fields
+  or draining epilogues. (#53)
+- Added optional `tracing` feature alongside `log`. (#51)
+- Added `fuzz_chunk_invariance` differential fuzz target and expanded CI
+  feature checks. (#52)
+
+Full changes: https://github.com/salvo-rs/multra/compare/v1.3.1...v2.0.0
+
 ## 1.3.1 - 2026-12-02
 
 - A multipart field reports a terminal stream, parsing, or size-limit error

@@ -66,9 +66,9 @@
 //! ## Prevent Denial of Service (`DoS`) Attack
 //!
 //! This crate provides APIs to prevent potential `DoS` attacks with fine grained
-//! control. The default constructors leave stream and field size limits
-//! unbounded, so it is recommended to add explicit constraints for untrusted
-//! multipart bodies.
+//! control. Default constructors apply finite stream, field, header, preamble,
+//! epilogue, boundary-padding, and field-count limits out of the box; use
+//! [`Constraints`] and [`SizeLimit`] to tighten or relax them as needed.
 //!
 //! An example:
 //!

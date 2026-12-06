@@ -18,7 +18,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multra = "1"
+multra = "2"
 ```
 
 Optional features include `json`, `tokio-io`, `tracing`, and `log`.
@@ -91,13 +91,14 @@ let constraints = multra::Constraints::new().max_fields(100);
 
 The count includes empty fields, repeated names, and fields skipped without
 reading. The next part beyond the limit returns `Error::FieldCountExceeded`
-before its headers are parsed. Field count remains unbounded by default.
+before its headers are parsed. Field count defaults to 1024; use
+`Constraints::unlimited_fields()` or `Constraints::unbounded()` to remove it.
 
 ## Prevent Denial of Service (DoS) Attacks
 
 This crate provides APIs to prevent potential DoS attacks with fine grained control.
-The default constructors leave stream and field size limits unbounded, so it is
-recommended to add explicit constraints for untrusted multipart bodies.
+Default constructors apply finite limits out of the box, and you can tighten or
+customize them per field:
 
 An example:
 

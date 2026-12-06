@@ -8,10 +8,12 @@ use crate::size_limit::SizeLimit;
 ///
 /// It's recommended to add some rules on field (specially text field) size to
 /// avoid potential `DoS` attacks from attackers running the server out of memory.
-/// This type provides some API to apply constraints on very granular level to
-/// make `multipart/form-data` safe. By default, total stream and field content
-/// sizes are unbounded; preamble and header sizes have finite limits. Configure
-/// explicit total and per-field limits for untrusted input.
+/// This type provides fine-grained controls to make `multipart/form-data`
+/// parsing safe. By default, finite limits apply to the whole stream (16 MiB),
+/// each field (8 MiB), preamble and epilogue (32 KiB each), field headers
+/// (64 KiB), boundary transport padding (8 KiB), and field count (1024). Use
+/// [`Constraints::unbounded`] when streaming arbitrarily large payloads with
+/// external bounds.
 ///
 /// # Examples
 ///

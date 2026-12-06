@@ -66,6 +66,7 @@ jobs:
         cargo check --no-default-features --features json
         cargo check --no-default-features --features tokio-io
         cargo check --no-default-features --features log
+        cargo check --no-default-features --features tracing
 
     - name: tests (all features)
       run: cargo test --all --all-features

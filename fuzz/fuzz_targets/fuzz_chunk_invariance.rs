@@ -39,9 +39,10 @@ fn collect_snapshot(
     poll_budget: usize,
 ) -> multra::Result<Vec<FieldSnapshot>> {
     let constraints = Constraints::new().max_fields(32).size_limit(
-        SizeLimit::new()
+        SizeLimit::unbounded()
             .per_field(4 * 1024)
             .preamble(1024)
+            .epilogue(512)
             .headers(2 * 1024)
             .boundary_padding(256),
     );

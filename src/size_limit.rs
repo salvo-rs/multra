@@ -44,10 +44,11 @@ impl SizeLimit {
 
     /// Sets size limit for the whole stream.
     ///
-    /// A finite limit includes the MIME epilogue after the closing boundary.
-    /// Completing iteration therefore waits for the source to reach EOF, and
-    /// source errors in the epilogue are propagated. With the default
-    /// unbounded limit (`u64::MAX`), parsing stops at the closing boundary.
+    /// The default is 16 MiB. A finite limit includes the MIME epilogue after
+    /// the closing boundary, so completing iteration waits for the source to
+    /// reach EOF and propagates epilogue source errors. When both
+    /// `whole_stream` and [`Self::epilogue`] are set to `u64::MAX` (for
+    /// example via [`Self::unbounded`]), parsing stops at the closing boundary.
     pub const fn whole_stream(mut self, limit: u64) -> Self {
         self.whole_stream = limit;
         self
