@@ -12,7 +12,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (stream, boundary) = get_byte_stream_from_somewhere();
 
     // Create a `Multipart` instance from that byte stream and the boundary.
-    let mut multipart = Multipart::new(stream, boundary);
+    let mut multipart = Multipart::new(stream, boundary)?;
 
     // Iterate over the fields, use `next_field()` to get the next field.
     while let Some(field) = multipart.next_field().await? {

@@ -24,7 +24,7 @@ fn always_ready_empty_chunks_yield_and_schedule_another_poll() {
         count.fetch_add(1, Ordering::Relaxed);
         Poll::Ready(Some(Ok::<_, Infallible>(Bytes::new())))
     });
-    let mut multipart = Multipart::new(source, "X");
+    let mut multipart = Multipart::new(source, "X").unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());
     let mut cx = Context::from_waker(&waker);
@@ -41,7 +41,7 @@ async fn data_after_empty_chunks_remains_readable() {
         b"--X\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nvalue\r\n--X--\r\n",
     );
     let source = stream::iter(empty.chain(std::iter::once(Ok(body))));
-    let mut multipart = Multipart::new(source, "X");
+    let mut multipart = Multipart::new(source, "X").unwrap();
 
     let field = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(field.bytes().await.unwrap(), "value");

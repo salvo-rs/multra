@@ -18,7 +18,8 @@ async fn padded_fields(
         stream::iter(chunks),
         "B",
         Constraints::new().size_limit(limits),
-    );
+    )
+    .unwrap();
     let mut fields = Vec::new();
     while let Some(field) = multipart.next_field().await? {
         fields.push(field.text().await?);
@@ -83,7 +84,8 @@ async fn test_default_boundary_padding_limit_bounds_unfinished_delimiters() {
             source,
             "B",
             Constraints::new().size_limit(SizeLimit::new().per_field(0)),
-        );
+        )
+        .unwrap();
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(field) = multipart.next_field().await? {
                 field.bytes().await?;
@@ -154,7 +156,8 @@ async fn test_boundary_padding_limit_applies_when_skipping_field_data() {
             stream::iter(chunks),
             "B",
             Constraints::new().size_limit(SizeLimit::new().boundary_padding(3).per_field(0)),
-        );
+        )
+        .unwrap();
         drop(multipart.next_field().await.unwrap().unwrap());
         assert!(matches!(
             multipart.next_field().await,

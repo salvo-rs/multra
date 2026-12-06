@@ -41,7 +41,7 @@ use crate::{Error, helpers};
 ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
 ///
 /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-/// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+/// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 ///
 /// while let Some(field) = multipart.next_field().await.unwrap() {
 ///     let content = field.text().await.unwrap();
@@ -167,7 +167,7 @@ impl<'a, S> Field<'a, S> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let bytes = field.bytes().await.unwrap();
@@ -276,7 +276,7 @@ impl<'a, S> Field<'a, S> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(mut field) = multipart.next_field().await.unwrap() {
     ///     while let Some(chunk) = field.chunk().await.unwrap() {
@@ -324,7 +324,7 @@ impl<'a, S> Field<'a, S> {
     /// # async fn run() {
     /// let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\n{ \"name\": \"Alice\" }\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let user = field.json::<User>().await.unwrap();
@@ -390,7 +390,7 @@ impl<'a, S> Field<'a, S> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let content = field.text().await.unwrap();
@@ -449,7 +449,7 @@ impl<'a, S> Field<'a, S> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let content = field.text_with_charset("utf-8").await.unwrap();
@@ -514,7 +514,7 @@ impl<'a, S> Field<'a, S> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let idx = field.index();

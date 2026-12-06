@@ -25,7 +25,7 @@ fn ready_field_and_chunk_reads_do_not_schedule_another_poll() {
         )),
         Ok(Bytes::from_static(b"data\r\n--B--\r\n")),
     ]);
-    let mut parser = Multipart::new(source, "B");
+    let mut parser = Multipart::new(source, "B").unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());
     let mut cx = Context::from_waker(&waker);
@@ -47,7 +47,7 @@ fn incomplete_ready_input_still_schedules_a_repoll() {
         )),
         Ok(Bytes::from_static(b"x\r\n\r\ndata\r\n--B--\r\n")),
     ]);
-    let mut parser = Multipart::new(source, "B");
+    let mut parser = Multipart::new(source, "B").unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());
     let mut cx = Context::from_waker(&waker);
@@ -62,7 +62,7 @@ fn incomplete_ready_input_still_schedules_a_repoll() {
 
 #[test]
 fn upstream_pending_does_not_create_a_busy_loop() {
-    let mut parser = Multipart::new(stream::pending::<Result<Bytes, Infallible>>(), "B");
+    let mut parser = Multipart::new(stream::pending::<Result<Bytes, Infallible>>(), "B").unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());
     let mut cx = Context::from_waker(&waker);

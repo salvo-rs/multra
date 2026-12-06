@@ -15,7 +15,7 @@ async fn collect(chunks: Vec<Bytes>) -> Vec<(String, Option<String>, Bytes)> {
     let source = stream::iter(chunks.into_iter().map(Ok::<_, Infallible>));
     let constraints =
         Constraints::new().size_limit(SizeLimit::new().whole_stream(1024).per_field(16));
-    let mut multipart = Multipart::with_constraints(source, "X-BOUNDARY", constraints);
+    let mut multipart = Multipart::with_constraints(source, "X-BOUNDARY", constraints).unwrap();
     let mut fields = Vec::new();
     while let Some(field) = multipart.next_field().await.unwrap() {
         let name = field.name().unwrap().to_owned();
@@ -53,7 +53,7 @@ async fn pending_reads_resume_after_cancelling_field_futures() {
     tokio::time::timeout(Duration::from_secs(2), async {
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(2);
         let source = stream::poll_fn(move |cx| receiver.poll_recv(cx));
-        let mut multipart = Multipart::new(source, "X-BOUNDARY");
+        let mut multipart = Multipart::new(source, "X-BOUNDARY").unwrap();
         sender
             .send(Ok(Bytes::from_static(
                 b"--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"up",

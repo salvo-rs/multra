@@ -31,7 +31,7 @@
 //!     );
 //!
 //!     // Create a constrained `Multipart` instance for untrusted input.
-//!     let mut multipart = Multipart::with_constraints(stream, boundary, constraints);
+//!     let mut multipart = Multipart::with_constraints(stream, boundary, constraints)?;
 //!
 //!     // Iterate over the fields, use `next_field()` to get the next field.
 //!     while let Some(mut field) = multipart.next_field().await? {
@@ -98,7 +98,7 @@
 //!     );
 //!
 //! // Create a `Multipart` instance from a stream and the constraints.
-//! let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints);
+//! let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints).unwrap();
 //!
 //! while let Some(field) = multipart.next_field().await.unwrap() {
 //!     let content = field.text().await.unwrap();

@@ -46,7 +46,7 @@ fn collect_snapshot(
             .boundary_padding(256),
     );
     let source = stream::iter(chunks.into_iter().map(Ok::<_, Infallible>));
-    let mut multipart = Multipart::try_with_constraints(source, boundary, constraints)?;
+    let mut multipart = Multipart::with_constraints(source, boundary, constraints)?;
     let mut budget = poll_budget;
     let mut fields = Vec::new();
 

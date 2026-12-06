@@ -15,7 +15,8 @@ async fn repeated_headers_remain_visible_and_metadata_uses_the_last_value() {
             stream::iter(chunks),
             "B",
             Constraints::new().allowed_fields(vec!["last"]),
-        );
+        )
+        .unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.name(), Some("last"));
         assert_eq!(field.file_name(), Some("last.txt"));
@@ -62,7 +63,7 @@ async fn invalid_last_single_value_headers_do_not_fall_back_to_earlier_values() 
     let body = Bytes::from_static(
         b"--B\r\nContent-Disposition: form-data; name=first\r\nContent-Disposition: attachment\r\nContent-Type: text/plain\r\nContent-Type: invalid\r\n\r\nx\r\n--B--\r\n",
     );
-    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "B");
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "B").unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     assert!(field.name().is_none());
     assert!(field.content_type().is_none());

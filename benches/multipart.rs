@@ -34,7 +34,7 @@ impl Case {
             polls.fetch_add(1, Ordering::Relaxed);
             Poll::Ready(chunks.next().cloned().map(Ok::<Bytes, Infallible>))
         });
-        let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+        let mut multipart = Multipart::new(stream, "X-BOUNDARY").expect("valid benchmark boundary");
         while let Some(field) = multipart
             .next_field()
             .await

@@ -9,7 +9,7 @@ async fn collects_empty_and_already_consumed_fields() {
     let input = Bytes::from_static(
         b"--X\r\nContent-Disposition: form-data; name=\"empty\"\r\n\r\n\r\n--X\r\nContent-Disposition: form-data; name=\"data\"\r\n\r\nvalue\r\n--X--\r\n",
     );
-    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(input)]), "X");
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(input)]), "X").unwrap();
     assert!(
         multipart
             .next_field()
@@ -35,7 +35,7 @@ async fn collects_payload_at_every_input_split() {
             Ok::<_, Infallible>(Bytes::copy_from_slice(&input[..split])),
             Ok(Bytes::copy_from_slice(&input[split..])),
         ]);
-        let mut multipart = Multipart::new(source, "X");
+        let mut multipart = Multipart::new(source, "X").unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.bytes().await.unwrap(), "value");
         assert!(multipart.next_field().await.unwrap().is_none());
@@ -52,7 +52,7 @@ async fn collects_many_payload_chunks() {
         chunks.push(Ok(Bytes::new()));
     }
     chunks.push(Ok(Bytes::from_static(b"\r\n--X--\r\n")));
-    let mut multipart = Multipart::new(stream::iter(chunks), "X");
+    let mut multipart = Multipart::new(stream::iter(chunks), "X").unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(field.bytes().await.unwrap(), "abc".repeat(128));
 }
@@ -65,7 +65,7 @@ async fn propagates_source_and_size_errors_after_partial_data() {
         Ok(opening.clone()),
         Err(std::io::Error::other("source failed")),
     ]);
-    let mut multipart = Multipart::new(source, "X");
+    let mut multipart = Multipart::new(source, "X").unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     assert!(matches!(
         field.bytes().await,
@@ -77,7 +77,7 @@ async fn propagates_source_and_size_errors_after_partial_data() {
         Ok(Bytes::from_static(b"second\r\n--X--\r\n")),
     ]);
     let constraints = Constraints::new().size_limit(SizeLimit::new().per_field(5));
-    let mut multipart = Multipart::with_constraints(source, "X", constraints);
+    let mut multipart = Multipart::with_constraints(source, "X", constraints).unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     assert!(matches!(
         field.bytes().await,
@@ -93,7 +93,7 @@ async fn collected_chunk_survives_reading_later_fields() {
     let mut second = vec![b'x'; 128 * 1024];
     second.extend_from_slice(b"\r\n--X--\r\n");
     let source = stream::iter([Ok::<_, Infallible>(first), Ok(Bytes::from(second))]);
-    let mut multipart = Multipart::new(source, "X");
+    let mut multipart = Multipart::new(source, "X").unwrap();
     let retained = multipart
         .next_field()
         .await
@@ -140,7 +140,8 @@ async fn large_chunks_after_partial_headers_preserve_all_fields() {
                 .whole_stream(data.len() as u64)
                 .per_field(payload.len() as u64);
             let mut multipart =
-                Multipart::with_constraints(source, "X", Constraints::new().size_limit(limits));
+                Multipart::with_constraints(source, "X", Constraints::new().size_limit(limits))
+                    .unwrap();
             let first = multipart.next_field().await.unwrap().unwrap();
             assert_eq!(first.name(), Some("first"));
             if skip_first {
@@ -162,7 +163,8 @@ async fn bounded_field_aggregation_enforces_call_site_limits() {
     let body = Bytes::from_static(
         b"--X\r\nContent-Disposition: form-data; name=\"small\"\r\nContent-Type: text/plain; charset=windows-1252\r\n\r\n\xe9!\r\n--X\r\nContent-Disposition: form-data; name=\"too_big\"\r\n\r\n0123456789\r\n--X--\r\n",
     );
-    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X");
+    let mut multipart =
+        Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X").unwrap();
     let first = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(
         first.text_with_charset_and_limit("utf-8", 2).await.unwrap(),
@@ -177,7 +179,7 @@ async fn bounded_field_aggregation_enforces_call_site_limits() {
         })
     );
 
-    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X");
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X").unwrap();
     assert_eq!(
         multipart
             .next_field()
@@ -215,7 +217,8 @@ async fn json_with_limit_rejects_oversized_payload_before_deserializing() {
     let body = Bytes::from_static(
         b"--X\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n{\"id\":7}\r\n--X--\r\n",
     );
-    let mut ok_parser = Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X");
+    let mut ok_parser =
+        Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X").unwrap();
     assert_eq!(
         ok_parser
             .next_field()
@@ -228,7 +231,7 @@ async fn json_with_limit_rejects_oversized_payload_before_deserializing() {
         Item { id: 7 }
     );
 
-    let mut err_parser = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X");
+    let mut err_parser = Multipart::new(stream::iter([Ok::<_, Infallible>(body)]), "X").unwrap();
     assert_eq!(
         err_parser
             .next_field()

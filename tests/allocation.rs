@@ -82,7 +82,8 @@ async fn stage_limits_do_not_copy_oversized_source_chunks() {
                     _ => SizeLimit::new().whole_stream(64),
                 };
                 let mut multipart =
-                    Multipart::with_constraints(source, "B", Constraints::new().size_limit(limits));
+                    Multipart::with_constraints(source, "B", Constraints::new().size_limit(limits))
+                        .unwrap();
 
                 LARGEST_REQUEST.store(0, Ordering::Relaxed);
                 TRACK.store(true, Ordering::Relaxed);
@@ -129,7 +130,7 @@ async fn stage_limits_do_not_copy_oversized_source_chunks() {
     let retained = Bytes::from(data);
     let expected_ptr = retained.as_ptr().wrapping_add(OPENING.len());
     let source = stream::iter([Ok::<_, Infallible>(retained.clone())]);
-    let mut multipart = Multipart::new(source, "B");
+    let mut multipart = Multipart::with_constraints(source, "B", Constraints::unbounded()).unwrap();
     let body = multipart
         .next_field()
         .await
@@ -157,7 +158,7 @@ async fn assert_partial_boundary_overlap_stays_small(huge: usize) {
     let second_chunk = Bytes::from(second_data);
     let retained_second = second_chunk.clone();
     let source = stream::iter([Ok::<_, Infallible>(first_chunk), Ok(second_chunk)]);
-    let mut multipart = Multipart::new(source, "B");
+    let mut multipart = Multipart::with_constraints(source, "B", Constraints::unbounded()).unwrap();
     let mut field = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(field.chunk().await.unwrap().unwrap(), "prefix");
 

@@ -21,7 +21,7 @@ async fn test_extended_filename_respects_the_declared_charset() {
             "--B\r\nContent-Disposition: form-data; name=upload; filename=fallback.txt; filename*={extended}\r\n\r\nx\r\n--B--\r\n"
         );
         let source = stream::once(async move { Ok::<_, Infallible>(Bytes::from(data)) });
-        let mut multipart = Multipart::new(source, "B");
+        let mut multipart = Multipart::new(source, "B").unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.file_name(), Some(expected), "filename*: {extended}");
         assert_eq!(field.text().await.unwrap(), "x");

@@ -69,7 +69,7 @@ use crate::{Result, constants, helpers};
 ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
 ///
 /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-/// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+/// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 ///
 /// while let Some(field) = multipart.next_field().await.unwrap() {
 ///     println!("Field: {:?}", field.text().await)
@@ -182,45 +182,36 @@ where
     S::Ok: Into<Bytes>,
     S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    /// Construct a new `Multipart` instance with the given [`Bytes`] stream and
-    /// the boundary.
-    ///
-    /// This constructor keeps the default unbounded size limits for backward
-    /// compatibility. For untrusted input, prefer [`Multipart::with_constraints`].
-    pub fn new<B>(stream: S, boundary: B) -> Self
-    where
-        B: Into<String>,
-    {
-        Self::with_constraints(stream, boundary, Constraints::default())
-    }
-
-    /// Construct a new `Multipart` instance after validating the boundary.
-    ///
-    /// This constructor keeps the default unbounded size limits for backward
-    /// compatibility. For untrusted input, prefer
-    /// [`Multipart::try_with_constraints`].
+    /// Construct a new `Multipart` instance with the given [`Bytes`] stream,
+    /// validated boundary, and secure default [`Constraints`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
     /// than 70 bytes, or contains characters that are not valid in a multipart
     /// boundary.
-    pub fn try_new<B>(stream: S, boundary: B) -> Result<Self>
+    pub fn new<B>(stream: S, boundary: B) -> Result<Self>
     where
         B: Into<String>,
     {
-        Self::try_with_constraints(stream, boundary, Constraints::default())
+        Self::with_constraints(stream, boundary, Constraints::default())
     }
 
-    /// Construct a new `Multipart` instance with the given [`Bytes`] stream and
-    /// the boundary.
+    /// Construct a constrained `Multipart` instance after validating the
+    /// boundary.
     ///
-    /// This is the recommended constructor for untrusted multipart bodies.
-    pub fn with_constraints<B>(stream: S, boundary: B, constraints: Constraints) -> Self
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
+    /// than 70 bytes, or contains characters that are not valid in a multipart
+    /// boundary.
+    pub fn with_constraints<B>(stream: S, boundary: B, constraints: Constraints) -> Result<Self>
     where
         B: Into<String>,
     {
         let boundary = boundary.into();
+        crate::validate_boundary(&boundary)?;
+
         let mut field_boundary_bytes = Vec::with_capacity(
             constants::CRLF.len() + constants::BOUNDARY_EXT.len() + boundary.len(),
         );
@@ -229,7 +220,7 @@ where
         field_boundary_bytes.extend_from_slice(boundary.as_bytes());
         let boundary_bytes = field_boundary_bytes[constants::CRLF.len()..].to_vec();
 
-        Self {
+        Ok(Self {
             state: MultipartState {
                 buffer: StreamBuffer::new(
                     stream,
@@ -248,27 +239,7 @@ where
                 epilogue_size_counter: 0,
                 constraints,
             },
-        }
-    }
-
-    /// Construct a constrained `Multipart` instance after validating the
-    /// boundary.
-    ///
-    /// This is the recommended constructor when the boundary does not come
-    /// from [`crate::parse_boundary`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
-    /// than 70 bytes, or contains characters that are not valid in a multipart
-    /// boundary.
-    pub fn try_with_constraints<B>(stream: S, boundary: B, constraints: Constraints) -> Result<Self>
-    where
-        B: Into<String>,
-    {
-        let boundary = boundary.into();
-        crate::validate_boundary(&boundary)?;
-        Ok(Self::with_constraints(stream, boundary, constraints))
+        })
     }
 
     /// Yields the next [`Field`] if available.
@@ -608,7 +579,7 @@ where
     ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     ///
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some((idx, field)) = multipart.next_field_with_idx().await.unwrap() {
     ///     println!("Index: {:?}, Content: {:?}", idx, field.text().await)
@@ -632,8 +603,8 @@ impl<R> Multipart<ReaderStream<R>>
 where
     R: AsyncRead + Unpin,
 {
-    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader
-    /// and the boundary.
+    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader,
+    /// validated boundary, and secure default [`Constraints`].
     ///
     /// # Optional
     ///
@@ -648,7 +619,7 @@ where
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let reader = data.as_bytes();
-    /// let mut multipart = Multipart::with_reader(reader, "X-BOUNDARY");
+    /// let mut multipart = Multipart::with_reader(reader, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(mut field) = multipart.next_field().await.unwrap() {
     ///     while let Some(chunk) = field.chunk().await.unwrap() {
@@ -658,32 +629,19 @@ where
     /// # }
     /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
     /// ```
-    pub fn with_reader<B>(reader: R, boundary: B) -> Self
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
+    pub fn with_reader<B>(reader: R, boundary: B) -> Result<Self>
     where
         B: Into<String>,
     {
         Self::new(ReaderStream::new(reader), boundary)
     }
 
-    /// Construct a new `Multipart` instance from an [`AsyncRead`] reader after
-    /// validating the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
-    pub fn try_with_reader<B>(reader: R, boundary: B) -> Result<Self>
-    where
-        B: Into<String>,
-    {
-        Self::try_new(ReaderStream::new(reader), boundary)
-    }
-
-    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader
-    /// and the boundary.
+    /// Construct a constrained `Multipart` instance from an [`AsyncRead`]
+    /// reader after validating the boundary.
     ///
     /// # Optional
     ///
@@ -702,7 +660,7 @@ where
     ///     SizeLimit::new().whole_stream(15 * 1024 * 1024).per_field(10 * 1024 * 1024),
     /// );
     /// let mut multipart =
-    ///     Multipart::with_reader_and_constraints(reader, "X-BOUNDARY", constraints);
+    ///     Multipart::with_reader_and_constraints(reader, "X-BOUNDARY", constraints).unwrap();
     ///
     /// while let Some(mut field) = multipart.next_field().await.unwrap() {
     ///     while let Some(chunk) = field.chunk().await.unwrap() {
@@ -712,24 +670,11 @@ where
     /// # }
     /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
     /// ```
-    pub fn with_reader_and_constraints<B>(reader: R, boundary: B, constraints: Constraints) -> Self
-    where
-        B: Into<String>,
-    {
-        Self::with_constraints(ReaderStream::new(reader), boundary, constraints)
-    }
-
-    /// Construct a constrained `Multipart` instance from an [`AsyncRead`]
-    /// reader after validating the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
-    pub fn try_with_reader_and_constraints<B>(
+    pub fn with_reader_and_constraints<B>(
         reader: R,
         boundary: B,
         constraints: Constraints,
@@ -737,7 +682,7 @@ where
     where
         B: Into<String>,
     {
-        Self::try_with_constraints(ReaderStream::new(reader), boundary, constraints)
+        Self::with_constraints(ReaderStream::new(reader), boundary, constraints)
     }
 }
 
@@ -755,13 +700,13 @@ mod tests {
     #[tokio::test]
     async fn field_indices_cannot_overflow() {
         for constraints in [
-            Constraints::new(),
+            Constraints::unbounded(),
             Constraints::new().max_fields(usize::MAX),
         ] {
             let source = stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from_static(
                 b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n",
             ))]);
-            let mut multipart = Multipart::with_constraints(source, "B", constraints);
+            let mut multipart = Multipart::with_constraints(source, "B", constraints).unwrap();
             multipart.state.next_field_idx = usize::MAX;
             assert!(matches!(
                 multipart.next_field().await,
@@ -779,14 +724,31 @@ mod tests {
                     b"--B\r\nContent-Disposition: form-data; name=\"local\"\r\n\r\nhello\r\n--B--\r\n",
                 )]));
                 let source = stream::poll_fn(move |_cx| {
-                    std::task::Poll::Ready(chunks.borrow_mut().pop().map(Ok::<_, std::convert::Infallible>))
+                    std::task::Poll::Ready(
+                        chunks.borrow_mut().pop().map(Ok::<_, std::convert::Infallible>),
+                    )
                 });
-                let mut multipart = Multipart::new(source, "B");
+                let mut multipart = Multipart::new(source, "B").unwrap();
                 let field = multipart.next_field().await.unwrap().unwrap();
                 assert_eq!(field.name(), Some("local"));
                 assert_eq!(field.text().await.unwrap(), "hello");
                 assert!(multipart.next_field().await.unwrap().is_none());
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn default_constraints_enforce_finite_epilogue_and_field_count_limits() {
+        let mut big_epilogue = b"--B--\r\n".to_vec();
+        big_epilogue.resize(big_epilogue.len() + 32 * 1024 + 1, b'e');
+        let mut multipart = Multipart::new(
+            stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(big_epilogue))]),
+            "B",
+        )
+        .unwrap();
+        assert_eq!(
+            multipart.next_field().await.unwrap_err(),
+            Error::EpilogueSizeExceeded { limit: 32 * 1024 }
+        );
     }
 }

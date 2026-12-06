@@ -76,7 +76,7 @@ async fn process_multipart(body: Incoming, boundary: String) -> multra::Result<(
         );
 
     // Create a Multipart instance from the request body.
-    let mut multipart = Multipart::with_constraints(body_stream, boundary, constraints);
+    let mut multipart = Multipart::with_constraints(body_stream, boundary, constraints)?;
 
     // Iterate over the fields, `next_field` method will return the next field if
     // available.

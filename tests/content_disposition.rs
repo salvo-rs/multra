@@ -24,7 +24,8 @@ async fn rejects_non_form_data_disposition_and_malformed_quotes_at_every_split()
                 source,
                 "B",
                 Constraints::new().allowed_fields(vec!["allowed"]),
-            );
+            )
+            .unwrap();
             assert_eq!(
                 multipart.next_field().await.unwrap_err(),
                 Error::UnknownField { field_name: None },
@@ -46,7 +47,7 @@ async fn preserves_raw_obs_text_octets_in_filename_at_every_split() {
             Ok::<_, Infallible>(Bytes::copy_from_slice(&body[..split])),
             Ok(Bytes::copy_from_slice(&body[split..])),
         ]);
-        let mut multipart = Multipart::new(source, "B");
+        let mut multipart = Multipart::new(source, "B").unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.name(), Some("upload"));
         assert_eq!(field.file_name(), Some("report-\u{e9}.bin"));

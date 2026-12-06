@@ -88,7 +88,7 @@ async fn part_content_type_uses_the_same_semantic_parameter_parser() {
         let chunks = body
             .chunks(width)
             .map(|chunk| Ok::<_, Infallible>(Bytes::copy_from_slice(chunk)));
-        let mut parser = Multipart::new(stream::iter(chunks), "B");
+        let mut parser = Multipart::new(stream::iter(chunks), "B").unwrap();
         let field = parser.next_field().await.unwrap().unwrap();
         let mime = field.content_type().unwrap();
         assert_eq!(mime.type_(), "text");
@@ -110,7 +110,7 @@ async fn unrepresentable_mime_parameters_preserve_raw_headers_and_charset() {
     ] {
         let body = data(content_type);
         let mut parser =
-            Multipart::new(stream::iter([Ok::<_, Infallible>(Bytes::from(body))]), "B");
+            Multipart::new(stream::iter([Ok::<_, Infallible>(Bytes::from(body))]), "B").unwrap();
         let field = parser.next_field().await.unwrap().unwrap();
         assert!(field.content_type().is_none(), "{content_type:?}");
         assert_eq!(
@@ -127,7 +127,8 @@ async fn utf8_quoted_parameters_do_not_hide_the_part_charset() {
     let mut parser = Multipart::new(
         stream::iter([Ok::<_, Infallible>(Bytes::from(data(content_type)))]),
         "B",
-    );
+    )
+    .unwrap();
     let field = parser.next_field().await.unwrap().unwrap();
     assert_eq!(
         field.content_type().unwrap().get_param("note").unwrap(),
@@ -146,7 +147,8 @@ async fn non_utf8_quoted_parameters_do_not_hide_the_part_charset() {
     let mut parser = Multipart::new(
         stream::iter([Ok::<_, Infallible>(Bytes::from(data_bytes(content_type)))]),
         "B",
-    );
+    )
+    .unwrap();
     let field = parser.next_field().await.unwrap().unwrap();
     assert!(field.content_type().is_none());
     assert_eq!(field.headers()["content-type"].as_bytes(), content_type);

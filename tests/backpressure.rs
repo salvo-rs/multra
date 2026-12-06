@@ -28,7 +28,7 @@ async fn test_buffered_fields_do_not_pull_more_upstream_chunks() {
         read_count.fetch_add(chunk.len(), Ordering::SeqCst);
         Poll::Ready(Some(Ok::<Bytes, Infallible>(chunk.clone())))
     });
-    let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 
     for index in 0..100 {
         let field = multipart.next_field().await.unwrap().unwrap();
@@ -54,7 +54,7 @@ async fn test_pending_stream_resumes_for_dropped_and_read_fields() {
         }
         result
     });
-    let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 
     // Register the real channel waker before the producer starts.
     assert!(poll_once(multipart.next_field()).await.is_pending());
@@ -86,7 +86,7 @@ async fn test_pending_stream_resumes_for_dropped_and_read_fields() {
 async fn test_cancelled_reads_preserve_partial_headers_and_delimiters() {
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let stream = stream::poll_fn(move |cx| receiver.poll_recv(cx));
-    let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     sender
         .send(Ok::<Bytes, Infallible>(Bytes::from_static(
             b"--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"field\"\r\n",
@@ -130,7 +130,7 @@ async fn test_truncated_stream_eof_is_reported_without_another_wake() {
         "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue",
     ] {
         let stream = stream::once(async move { Ok::<Bytes, Infallible>(Bytes::from(data)) });
-        let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+        let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             match multipart.next_field().await {
                 Err(_) => {}
@@ -178,7 +178,8 @@ async fn field_ends_after_reporting_a_terminal_error() {
         ),
     ] {
         let constraints = Constraints::new().size_limit(SizeLimit::new().per_field(limit));
-        let mut multipart = Multipart::with_constraints(stream::iter(chunks), "X", constraints);
+        let mut multipart =
+            Multipart::with_constraints(stream::iter(chunks), "X", constraints).unwrap();
         let mut field = multipart.next_field().await.unwrap().unwrap();
         let error = loop {
             match field.chunk().await {

@@ -16,7 +16,7 @@ fn multipart(
         .chunks(chunk_size)
         .map(|chunk| Ok::<_, Infallible>(Bytes::copy_from_slice(chunk)))
         .collect();
-    Multipart::with_constraints(stream::iter(chunks), "B", constraints)
+    Multipart::with_constraints(stream::iter(chunks), "B", constraints).unwrap()
 }
 
 fn fields(names: &[&str]) -> String {
@@ -106,7 +106,8 @@ async fn excess_part_is_rejected_before_its_headers_arrive() {
     let data =
         Bytes::from_static(b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n\r\n--B\r\n");
     let source = stream::iter([Ok::<_, Infallible>(data)]).chain(stream::pending());
-    let mut multipart = Multipart::with_constraints(source, "B", Constraints::new().max_fields(1));
+    let mut multipart =
+        Multipart::with_constraints(source, "B", Constraints::new().max_fields(1)).unwrap();
     drop(multipart.next_field().await.unwrap().unwrap());
     let result = tokio::time::timeout(std::time::Duration::from_secs(1), multipart.next_field())
         .await
