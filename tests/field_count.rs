@@ -6,7 +6,11 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use multra::{Constraints, Error, Multipart, SizeLimit};
 
-fn multipart(data: &str, constraints: Constraints, chunk_size: usize) -> Multipart<'static> {
+fn multipart(
+    data: &str,
+    constraints: Constraints,
+    chunk_size: usize,
+) -> Multipart<stream::Iter<std::vec::IntoIter<Result<Bytes, Infallible>>>> {
     let chunks: Vec<_> = data
         .as_bytes()
         .chunks(chunk_size)

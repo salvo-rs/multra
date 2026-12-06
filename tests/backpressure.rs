@@ -109,7 +109,11 @@ async fn test_cancelled_reads_preserve_partial_headers_and_delimiters() {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         assert!(field.chunk().await.unwrap().unwrap().is_empty());
         assert!(field.chunk().await.unwrap().is_none());
-        drop(field);
+    })
+    .await
+    .unwrap();
+    drop(field);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
         assert!(multipart.next_field().await.unwrap().is_none());
     })
     .await

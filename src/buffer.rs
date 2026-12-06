@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::stream::Stream;
+use futures_util::stream::TryStream;
 use memchr::memmem::Finder;
 
 use crate::constants;
@@ -81,11 +81,11 @@ fn match_boundary_suffix(
     }
 }
 
-pub struct StreamBuffer<'r> {
+pub struct StreamBuffer<S> {
     pub(crate) eof: bool,
     pub(crate) buf: Bytes,
     pending: Bytes,
-    pub(crate) stream: Pin<Box<dyn Stream<Item = Result<Bytes, crate::Error>> + Send + 'r>>,
+    pub(crate) stream: Pin<Box<S>>,
     pub(crate) whole_stream_size_limit: u64,
     pub(crate) stream_size_counter: u64,
     boundary_padding_limit: u64,
@@ -101,18 +101,15 @@ pub struct StreamBuffer<'r> {
     headers_scanned_bytes: usize,
 }
 
-impl<'r> StreamBuffer<'r> {
-    pub fn new<S>(
+impl<S> StreamBuffer<S> {
+    pub fn new(
         stream: S,
         whole_stream_size_limit: u64,
         boundary_padding_limit: u64,
         boundary_bytes: &[u8],
         field_boundary_bytes: &[u8],
-    ) -> Self
-    where
-        S: Stream<Item = Result<Bytes, crate::Error>> + Send + 'r,
-    {
-        StreamBuffer {
+    ) -> Self {
+        Self {
             eof: false,
             buf: Bytes::new(),
             pending: Bytes::new(),
@@ -134,7 +131,12 @@ impl<'r> StreamBuffer<'r> {
     }
 
     /// Returns whether the caller must wake if parsing still needs more input.
-    pub fn poll_stream(&mut self, cx: &mut Context<'_>) -> Result<bool, crate::Error> {
+    pub fn poll_stream(&mut self, cx: &mut Context<'_>) -> Result<bool, crate::Error>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if self.eof {
             return Ok(false);
         }
@@ -148,8 +150,9 @@ impl<'r> StreamBuffer<'r> {
         // Empty chunks are valid, but an always-ready source must not keep
         // this task inside a single poll indefinitely.
         for _ in 0..32 {
-            match self.stream.as_mut().poll_next(cx) {
+            match self.stream.as_mut().try_poll_next(cx) {
                 Poll::Ready(Some(Ok(data))) => {
+                    let data = data.into();
                     // Saturating add prevents an attacker from overflowing
                     // the counter back to zero to bypass the size check.
                     self.stream_size_counter =
@@ -168,7 +171,9 @@ impl<'r> StreamBuffer<'r> {
                     self.push_chunk(data);
                     return Ok(true);
                 }
-                Poll::Ready(Some(Err(err))) => return Err(err),
+                Poll::Ready(Some(Err(err))) => {
+                    return Err(crate::Error::StreamReadFailed(err.into()));
+                }
                 Poll::Ready(None) => {
                     self.eof = true;
                     return Ok(false);
@@ -372,7 +377,7 @@ impl<'r> StreamBuffer<'r> {
     }
 }
 
-impl fmt::Debug for StreamBuffer<'_> {
+impl<S> fmt::Debug for StreamBuffer<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamBuffer").finish()
     }
@@ -384,7 +389,7 @@ mod tests {
 
     use super::StreamBuffer;
 
-    fn buffer() -> StreamBuffer<'static> {
+    fn buffer() -> StreamBuffer<futures_util::stream::Empty<Result<Bytes, crate::Error>>> {
         StreamBuffer::new(
             futures_util::stream::empty(),
             u64::MAX,

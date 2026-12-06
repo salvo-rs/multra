@@ -181,12 +181,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn internal_errors_remain_server_errors() {
-        assert_eq!(
-            multipart_error_response(&Error::LockFailure).status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-    }
 }

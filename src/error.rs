@@ -60,9 +60,6 @@ pub enum Error {
     /// Stream read failed.
     StreamReadFailed(BoxError),
 
-    /// Failed to lock the multipart shared state for any changes.
-    LockFailure,
-
     /// The `Content-Type` header is not `multipart/form-data`.
     NoMultipart,
 
@@ -157,7 +154,6 @@ impl Display for Error {
             }
             Self::IncompleteHeaders => write!(f, "failed to read field complete headers"),
             Self::IncompleteStream => write!(f, "incomplete multipart stream"),
-            Self::LockFailure => write!(f, "failed to lock multipart state"),
             Self::NoMultipart => write!(f, "Content-Type is not multipart/form-data"),
             Self::NoBoundary => write!(f, "multipart boundary not found in Content-Type"),
             Self::InvalidBoundary { boundary } => {
@@ -190,7 +186,6 @@ impl std::error::Error for Error {
             | Self::HeadersSizeExceeded { .. }
             | Self::BoundaryPaddingSizeExceeded { .. }
             | Self::FieldCountExceeded { .. }
-            | Self::LockFailure
             | Self::NoMultipart
             | Self::NoBoundary
             | Self::InvalidContentType { .. }
@@ -284,7 +279,6 @@ impl PartialEq for Error {
             }
             (Self::IncompleteHeaders, Self::IncompleteHeaders)
             | (Self::IncompleteStream, Self::IncompleteStream)
-            | (Self::LockFailure, Self::LockFailure)
             | (Self::NoMultipart, Self::NoMultipart)
             | (Self::NoBoundary, Self::NoBoundary) => true,
             _ => false,
@@ -344,7 +338,6 @@ mod tests {
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::IncompleteStream,
             Error::StreamReadFailed(std::io::Error::other("io").into()),
-            Error::LockFailure,
             Error::NoMultipart,
             Error::InvalidContentType {
                 content_type: String::new(),

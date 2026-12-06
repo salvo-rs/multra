@@ -437,19 +437,6 @@ async fn test_zero_preamble_limit_allows_chunked_opening_boundary() {
 }
 
 #[tokio::test]
-async fn test_multiaccess_caught() {
-    let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_file_field\"; filename=\"a-text-file.txt\"\r\nContent-Type: text/plain\r\n\r\nHello world\nHello\r\nWorld\rAgain\r\n--X-BOUNDARY--\r\n";
-    let stream = str_stream(data);
-    let mut m = Multipart::new(stream, "X-BOUNDARY");
-
-    let field1 = m.next_field().await;
-    let field2 = m.next_field().await;
-
-    assert!(matches!(field2.unwrap_err(), multra::Error::LockFailure));
-    assert!(field1.is_ok());
-}
-
-#[tokio::test]
 async fn test_first_field_is_emitted_without_buffering_full_stream() {
     let polls = Arc::new(AtomicUsize::new(0));
     let poll_count = polls.clone();
