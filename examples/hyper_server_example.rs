@@ -43,6 +43,7 @@ fn multipart_error_response(error: &Error) -> Response<Full<Bytes>> {
         | Error::DecodeHeaderName { .. }
         | Error::DecodeHeaderValue { .. }
         | Error::IncompleteStream
+        | Error::MalformedDelimiter
         | Error::StreamReadFailed(_)
         | Error::NoMultipart
         | Error::DecodeContentType(_)
@@ -76,7 +77,7 @@ async fn process_multipart(body: Incoming, boundary: String) -> multra::Result<(
         );
 
     // Create a Multipart instance from the request body.
-    let mut multipart = Multipart::with_constraints(body_stream, boundary, constraints);
+    let mut multipart = Multipart::with_constraints(body_stream, boundary, constraints)?;
 
     // Iterate over the fields, `next_field` method will return the next field if
     // available.
@@ -142,6 +143,7 @@ mod tests {
             },
             Error::IncompleteHeaders,
             Error::IncompleteStream,
+            Error::MalformedDelimiter,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::StreamReadFailed(std::io::Error::other("request body failed").into()),
             Error::NoMultipart,
@@ -180,13 +182,5 @@ mod tests {
                 "{error:?}"
             );
         }
-    }
-
-    #[test]
-    fn internal_errors_remain_server_errors() {
-        assert_eq!(
-            multipart_error_response(&Error::LockFailure).status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
     }
 }

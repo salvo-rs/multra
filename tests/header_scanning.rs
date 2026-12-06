@@ -12,7 +12,7 @@ async fn test_multiple_field_headers_at_every_input_split() {
             Ok::<Bytes, Infallible>(Bytes::copy_from_slice(&data[..split])),
             Ok(Bytes::copy_from_slice(&data[split..])),
         ]);
-        let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+        let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
         for (name, value) in [("first", "one"), ("second", "two")] {
             let field = multipart.next_field().await.unwrap().unwrap();
             assert_eq!(field.name(), Some(name));
@@ -33,7 +33,7 @@ async fn rejects_early_header_terminators_at_every_input_split() {
                 Ok::<_, Infallible>(Bytes::copy_from_slice(&data[..split])),
                 Ok(Bytes::copy_from_slice(&data[split..])),
             ]);
-            let mut multipart = Multipart::new(source, "B");
+            let mut multipart = Multipart::new(source, "B").unwrap();
             assert!(
                 matches!(
                     multipart.next_field().await,
@@ -54,7 +54,7 @@ async fn preserves_blank_lines_in_field_data_at_every_input_split() {
             Ok::<_, Infallible>(Bytes::copy_from_slice(&data[..split])),
             Ok(Bytes::copy_from_slice(&data[split..])),
         ]);
-        let mut multipart = Multipart::new(source, "B");
+        let mut multipart = Multipart::new(source, "B").unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.name(), Some("f"));
         assert_eq!(field.bytes().await.unwrap(), "LOST\r\n\r\nKEPT");
@@ -69,7 +69,7 @@ async fn header_values_share_source_bytes_without_copying() {
     );
     let base = raw.as_ptr().addr();
     let end = base + raw.len();
-    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(raw)]), "B");
+    let mut multipart = Multipart::new(stream::iter([Ok::<_, Infallible>(raw)]), "B").unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     let header_ptr = field.headers()["x-shared"].as_bytes().as_ptr().addr();
     assert!(

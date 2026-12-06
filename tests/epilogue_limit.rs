@@ -22,7 +22,8 @@ async fn whole_stream_limit_counts_epilogue_at_every_split() {
                 source,
                 "B",
                 Constraints::new().size_limit(SizeLimit::new().whole_stream(limit)),
-            );
+            )
+            .unwrap();
             let result = async {
                 while let Some(field) = parser.next_field().await? {
                     if read {
@@ -52,7 +53,8 @@ async fn exact_limit_accepts_epilogue_at_every_chunk_width() {
             source,
             "B",
             Constraints::new().size_limit(SizeLimit::new().whole_stream(BODY.len() as u64)),
-        );
+        )
+        .unwrap();
         assert_eq!(
             parser
                 .next_field()
@@ -76,7 +78,8 @@ async fn finite_limit_waits_for_eof_after_cancelling_epilogue_read() {
         source,
         "B",
         Constraints::new().size_limit(SizeLimit::new().whole_stream(32)),
-    );
+    )
+    .unwrap();
     sender
         .send(Ok::<_, Infallible>(Bytes::from_static(b"--B--\r\n")))
         .unwrap();
@@ -100,7 +103,8 @@ async fn finite_limit_propagates_epilogue_source_errors() {
         source,
         "B",
         Constraints::new().size_limit(SizeLimit::new().whole_stream(32)),
-    );
+    )
+    .unwrap();
     assert!(matches!(
         parser.next_field().await,
         Err(Error::StreamReadFailed(_))
@@ -110,7 +114,8 @@ async fn finite_limit_propagates_epilogue_source_errors() {
         Err(std::io::Error::other("unread epilogue")),
     ]);
     assert!(
-        Multipart::new(source, "B")
+        Multipart::with_constraints(source, "B", Constraints::unbounded())
+            .unwrap()
             .next_field()
             .await
             .unwrap()
@@ -130,7 +135,8 @@ async fn independent_epilogue_limit_rejects_excess_trailing_bytes_at_every_split
                 source,
                 "B",
                 Constraints::new().size_limit(SizeLimit::new().epilogue(epilogue_limit)),
-            );
+            )
+            .unwrap();
             assert_eq!(
                 parser
                     .next_field()
@@ -164,7 +170,8 @@ async fn independent_epilogue_limit_rejects_excess_trailing_bytes_at_every_split
             source,
             "B",
             Constraints::new().size_limit(SizeLimit::new().epilogue(8)),
-        );
+        )
+        .unwrap();
         assert_eq!(
             parser
                 .next_field()

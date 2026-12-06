@@ -56,7 +56,7 @@ fuzz_target!(|data: &[u8]| {
             .headers(2 * 1024),
     );
     let Ok(mut multipart) =
-        Multipart::try_with_constraints(stream::iter(chunks), boundary, constraints)
+        Multipart::with_constraints(stream::iter(chunks), boundary, constraints)
     else {
         return;
     };

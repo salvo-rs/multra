@@ -31,6 +31,9 @@ pub enum Error {
     /// Multipart stream is incomplete.
     IncompleteStream,
 
+    /// A multipart boundary delimiter had an invalid suffix or line ending.
+    MalformedDelimiter,
+
     /// The incoming field size exceeded the maximum limit.
     FieldSizeExceeded {
         limit: u64,
@@ -59,9 +62,6 @@ pub enum Error {
 
     /// Stream read failed.
     StreamReadFailed(BoxError),
-
-    /// Failed to lock the multipart shared state for any changes.
-    LockFailure,
 
     /// The `Content-Type` header is not `multipart/form-data`.
     NoMultipart,
@@ -157,7 +157,7 @@ impl Display for Error {
             }
             Self::IncompleteHeaders => write!(f, "failed to read field complete headers"),
             Self::IncompleteStream => write!(f, "incomplete multipart stream"),
-            Self::LockFailure => write!(f, "failed to lock multipart state"),
+            Self::MalformedDelimiter => write!(f, "malformed multipart boundary delimiter"),
             Self::NoMultipart => write!(f, "Content-Type is not multipart/form-data"),
             Self::NoBoundary => write!(f, "multipart boundary not found in Content-Type"),
             Self::InvalidBoundary { boundary } => {
@@ -183,6 +183,7 @@ impl std::error::Error for Error {
             | Self::IncompleteFieldData { .. }
             | Self::IncompleteHeaders
             | Self::IncompleteStream
+            | Self::MalformedDelimiter
             | Self::FieldSizeExceeded { .. }
             | Self::StreamSizeExceeded { .. }
             | Self::PreambleSizeExceeded { .. }
@@ -190,7 +191,6 @@ impl std::error::Error for Error {
             | Self::HeadersSizeExceeded { .. }
             | Self::BoundaryPaddingSizeExceeded { .. }
             | Self::FieldCountExceeded { .. }
-            | Self::LockFailure
             | Self::NoMultipart
             | Self::NoBoundary
             | Self::InvalidContentType { .. }
@@ -284,7 +284,7 @@ impl PartialEq for Error {
             }
             (Self::IncompleteHeaders, Self::IncompleteHeaders)
             | (Self::IncompleteStream, Self::IncompleteStream)
-            | (Self::LockFailure, Self::LockFailure)
+            | (Self::MalformedDelimiter, Self::MalformedDelimiter)
             | (Self::NoMultipart, Self::NoMultipart)
             | (Self::NoBoundary, Self::NoBoundary) => true,
             _ => false,
@@ -343,8 +343,8 @@ mod tests {
             Error::IncompleteHeaders,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::IncompleteStream,
+            Error::MalformedDelimiter,
             Error::StreamReadFailed(std::io::Error::other("io").into()),
-            Error::LockFailure,
             Error::NoMultipart,
             Error::InvalidContentType {
                 content_type: String::new(),

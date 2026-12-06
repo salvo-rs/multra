@@ -12,7 +12,7 @@ async fn preamble_markers_inside_lines_are_ignored_at_every_split() {
             Ok::<_, Infallible>(Bytes::from_static(&BODY[..split])),
             Ok(Bytes::from_static(&BODY[split..])),
         ]);
-        let mut multipart = Multipart::new(source, "X");
+        let mut multipart = Multipart::new(source, "X").unwrap();
         let field = multipart.next_field().await.unwrap().unwrap();
         assert_eq!(field.name(), Some("f"));
         assert_eq!(field.bytes().await.unwrap(), "x");
@@ -26,7 +26,7 @@ async fn line_start_and_marker_can_be_split_into_individual_bytes() {
         BODY.chunks(1)
             .map(|chunk| Ok::<_, Infallible>(Bytes::from_static(chunk))),
     );
-    let mut multipart = Multipart::new(source, "X");
+    let mut multipart = Multipart::new(source, "X").unwrap();
     assert_eq!(
         multipart
             .next_field()
@@ -45,7 +45,7 @@ async fn line_start_and_marker_can_be_split_into_individual_bytes() {
 async fn ignored_inline_markers_still_count_against_preamble_limit() {
     let source = stream::iter([Ok::<_, Infallible>(Bytes::from_static(BODY))]);
     let constraints = Constraints::new().size_limit(SizeLimit::new().preamble(10));
-    let mut multipart = Multipart::with_constraints(source, "X", constraints);
+    let mut multipart = Multipart::with_constraints(source, "X", constraints).unwrap();
     assert!(matches!(
         multipart.next_field().await,
         Err(multra::Error::PreambleSizeExceeded { limit: 10 })

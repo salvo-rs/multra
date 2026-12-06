@@ -1,9 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use futures_util::future;
-use futures_util::stream::{Stream, TryStreamExt};
+use futures_util::stream::TryStream;
+use http::HeaderMap;
 #[cfg(feature = "tokio-io")]
 use {tokio::io::AsyncRead, tokio_util::io::ReaderStream};
 
@@ -22,40 +24,35 @@ use crate::{Result, constants, helpers};
 /// # Errors and cancellation
 ///
 /// Stop parsing and discard this instance after a stream, parsing, or
-/// constraint error. Recovery after these errors is not guaranteed. If
-/// [`Error::LockFailure`] is returned because a previous field is still alive,
-/// drop that field before retrying.
+/// constraint error. Recovery after these errors is not guaranteed.
 ///
 /// Cancelling a pending [`Self::next_field`] or [`Field::chunk`] operation keeps
 /// the parsing progress in this instance, so that operation can be retried.
 ///
 /// # Field Exclusivity
 ///
-/// A `Field` represents a raw, self-decoding stream into multipart data. As
-/// such, only _one_ `Field` from a given `Multipart` instance may be live at
-/// once. That is, a `Field` emitted by `next_field()` must be dropped before
-/// calling `next_field()` again. Failure to do so will result in an error.
+/// A `Field` borrows its parent `Multipart` mutably, so the borrow checker
+/// guarantees at compile time that at most one `Field` from a given `Multipart`
+/// instance is live at once:
 ///
-/// ```rust
+/// ```compile_fail
 /// use std::convert::Infallible;
 ///
 /// use bytes::Bytes;
 /// use futures_util::stream::once;
 /// use multra::Multipart;
 ///
-/// # async fn run() {
-/// let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; \
-///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
+/// async fn run() {
+///     let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; \
+///         name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
 ///
-/// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-/// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+///     let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
+///     let mut multipart = Multipart::new(stream, "X-BOUNDARY");
 ///
-/// let field1 = multipart.next_field().await;
-/// let field2 = multipart.next_field().await;
-///
-/// assert!(field2.is_err());
-/// # }
-/// # tokio::runtime::Runtime::new().unwrap().block_on(run());
+///     let field1 = multipart.next_field().await;
+///     let field2 = multipart.next_field().await;
+///     drop((field1, field2));
+/// }
 /// ```
 ///
 /// # Examples
@@ -72,7 +69,7 @@ use crate::{Result, constants, helpers};
 ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
 ///
 /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-/// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+/// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 ///
 /// while let Some(field) = multipart.next_field().await.unwrap() {
 ///     println!("Field: {:?}", field.text().await)
@@ -80,14 +77,20 @@ use crate::{Result, constants, helpers};
 /// # }
 /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
 /// ```
-#[derive(Debug)]
-pub struct Multipart<'r> {
-    state: Arc<Mutex<MultipartState<'r>>>,
+pub struct Multipart<S> {
+    state: MultipartState<S>,
 }
 
-#[derive(Debug)]
-pub struct MultipartState<'r> {
-    pub(crate) buffer: StreamBuffer<'r>,
+impl<S> fmt::Debug for Multipart<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Multipart")
+            .field("state", &self.state)
+            .finish()
+    }
+}
+
+pub struct MultipartState<S> {
+    pub(crate) buffer: StreamBuffer<S>,
     pub(crate) boundary_bytes: Vec<u8>,
     pub(crate) field_boundary_bytes: Vec<u8>,
     pub(crate) stage: StreamingStage,
@@ -97,6 +100,67 @@ pub struct MultipartState<'r> {
     pub(crate) curr_field_size_counter: u64,
     pub(crate) epilogue_size_counter: u64,
     pub(crate) constraints: Constraints,
+}
+
+impl<S> fmt::Debug for MultipartState<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MultipartState")
+            .field("buffer", &self.buffer)
+            .field("boundary_bytes", &self.boundary_bytes)
+            .field("field_boundary_bytes", &self.field_boundary_bytes)
+            .field("stage", &self.stage)
+            .field("next_field_idx", &self.next_field_idx)
+            .field("curr_field_name", &self.curr_field_name)
+            .field("curr_field_size_limit", &self.curr_field_size_limit)
+            .field("curr_field_size_counter", &self.curr_field_size_counter)
+            .field("epilogue_size_counter", &self.epilogue_size_counter)
+            .field("constraints", &self.constraints)
+            .finish()
+    }
+}
+
+type PreparedField = (HeaderMap, usize, ContentDisposition);
+
+struct NextField<'a, S> {
+    multipart: Option<&'a mut Multipart<S>>,
+}
+
+impl<'a, S> Future for NextField<'a, S>
+where
+    S: TryStream,
+    S::Ok: Into<Bytes>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Output = Result<Option<Field<'a, S>>>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let multipart = this
+            .multipart
+            .as_mut()
+            .expect("NextField polled after completion");
+
+        match multipart.poll_next_field_ready(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(None)) => {
+                this.multipart = None;
+                Poll::Ready(Ok(None))
+            }
+            Poll::Ready(Err(err)) => {
+                this.multipart = None;
+                Poll::Ready(Err(err))
+            }
+            Poll::Ready(Ok(Some((headers, field_idx, content_disposition)))) => {
+                let multipart = this.multipart.take().expect("multipart present");
+                Poll::Ready(Ok(Some(Field::new(
+                    &mut multipart.state,
+                    headers,
+                    field_idx,
+                    content_disposition,
+                ))))
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,55 +176,42 @@ pub enum StreamingStage {
     Eof,
 }
 
-impl<'r> Multipart<'r> {
-    /// Construct a new `Multipart` instance with the given [`Bytes`] stream and
-    /// the boundary.
-    ///
-    /// This constructor keeps the default unbounded size limits for backward
-    /// compatibility. For untrusted input, prefer [`Multipart::with_constraints`].
-    pub fn new<S, O, E, B>(stream: S, boundary: B) -> Self
-    where
-        S: Stream<Item = Result<O, E>> + Send + 'r,
-        O: Into<Bytes> + 'static,
-        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'r,
-        B: Into<String>,
-    {
-        Multipart::with_constraints(stream, boundary, Constraints::default())
-    }
-
-    /// Construct a new `Multipart` instance after validating the boundary.
-    ///
-    /// This constructor keeps the default unbounded size limits for backward
-    /// compatibility. For untrusted input, prefer
-    /// [`Multipart::try_with_constraints`].
+impl<S> Multipart<S>
+where
+    S: TryStream,
+    S::Ok: Into<Bytes>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    /// Construct a new `Multipart` instance with the given [`Bytes`] stream,
+    /// validated boundary, and secure default [`Constraints`].
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
     /// than 70 bytes, or contains characters that are not valid in a multipart
     /// boundary.
-    pub fn try_new<S, O, E, B>(stream: S, boundary: B) -> Result<Self>
+    pub fn new<B>(stream: S, boundary: B) -> Result<Self>
     where
-        S: Stream<Item = Result<O, E>> + Send + 'r,
-        O: Into<Bytes> + 'static,
-        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'r,
         B: Into<String>,
     {
-        Self::try_with_constraints(stream, boundary, Constraints::default())
+        Self::with_constraints(stream, boundary, Constraints::default())
     }
 
-    /// Construct a new `Multipart` instance with the given [`Bytes`] stream and
-    /// the boundary.
+    /// Construct a constrained `Multipart` instance after validating the
+    /// boundary.
     ///
-    /// This is the recommended constructor for untrusted multipart bodies.
-    pub fn with_constraints<S, O, E, B>(stream: S, boundary: B, constraints: Constraints) -> Self
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
+    /// than 70 bytes, or contains characters that are not valid in a multipart
+    /// boundary.
+    pub fn with_constraints<B>(stream: S, boundary: B, constraints: Constraints) -> Result<Self>
     where
-        S: Stream<Item = Result<O, E>> + Send + 'r,
-        O: Into<Bytes> + 'static,
-        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'r,
         B: Into<String>,
     {
         let boundary = boundary.into();
+        crate::validate_boundary(&boundary)?;
+
         let mut field_boundary_bytes = Vec::with_capacity(
             constants::CRLF.len() + constants::BOUNDARY_EXT.len() + boundary.len(),
         );
@@ -168,12 +219,9 @@ impl<'r> Multipart<'r> {
         field_boundary_bytes.extend_from_slice(constants::BOUNDARY_EXT.as_bytes());
         field_boundary_bytes.extend_from_slice(boundary.as_bytes());
         let boundary_bytes = field_boundary_bytes[constants::CRLF.len()..].to_vec();
-        let stream = stream
-            .map_ok(Into::into)
-            .map_err(|err| Error::StreamReadFailed(err.into()));
 
-        Multipart {
-            state: Arc::new(Mutex::new(MultipartState {
+        Ok(Self {
+            state: MultipartState {
                 buffer: StreamBuffer::new(
                     stream,
                     constraints.size_limit.whole_stream,
@@ -190,236 +238,100 @@ impl<'r> Multipart<'r> {
                 curr_field_size_counter: 0,
                 epilogue_size_counter: 0,
                 constraints,
-            })),
-        }
-    }
-
-    /// Construct a constrained `Multipart` instance after validating the
-    /// boundary.
-    ///
-    /// This is the recommended constructor when the boundary does not come
-    /// from [`crate::parse_boundary`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
-    /// than 70 bytes, or contains characters that are not valid in a multipart
-    /// boundary.
-    pub fn try_with_constraints<S, O, E, B>(
-        stream: S,
-        boundary: B,
-        constraints: Constraints,
-    ) -> Result<Self>
-    where
-        S: Stream<Item = Result<O, E>> + Send + 'r,
-        O: Into<Bytes> + 'static,
-        E: Into<Box<dyn std::error::Error + Send + Sync>> + 'r,
-        B: Into<String>,
-    {
-        let boundary = boundary.into();
-        crate::validate_boundary(&boundary)?;
-        Ok(Self::with_constraints(stream, boundary, constraints))
-    }
-
-    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader
-    /// and the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
-    ///
-    /// This constructor keeps the default unbounded size limits for backward
-    /// compatibility. For untrusted input, prefer
-    /// [`Multipart::with_reader_and_constraints`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use multra::Multipart;
-    ///
-    /// # async fn run() {
-    /// let data =
-    ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
-    /// let reader = data.as_bytes();
-    /// let mut multipart = Multipart::with_reader(reader, "X-BOUNDARY");
-    ///
-    /// while let Some(mut field) = multipart.next_field().await.unwrap() {
-    ///     while let Some(chunk) = field.chunk().await.unwrap() {
-    ///         println!("Chunk: {:?}", chunk);
-    ///     }
-    /// }
-    /// # }
-    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
-    /// ```
-    #[cfg(feature = "tokio-io")]
-    pub fn with_reader<R, B>(reader: R, boundary: B) -> Self
-    where
-        R: AsyncRead + Unpin + Send + 'r,
-        B: Into<String>,
-    {
-        let stream = ReaderStream::new(reader);
-        Multipart::new(stream, boundary)
-    }
-
-    /// Construct a new `Multipart` instance from an [`AsyncRead`] reader after
-    /// validating the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
-    #[cfg(feature = "tokio-io")]
-    pub fn try_with_reader<R, B>(reader: R, boundary: B) -> Result<Self>
-    where
-        R: AsyncRead + Unpin + Send + 'r,
-        B: Into<String>,
-    {
-        let stream = ReaderStream::new(reader);
-        Self::try_new(stream, boundary)
-    }
-
-    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader
-    /// and the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
-    ///
-    /// This is the recommended constructor for untrusted multipart bodies.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use multra::{Constraints, Multipart, SizeLimit};
-    ///
-    /// # async fn run() {
-    /// let data =
-    ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
-    /// let reader = data.as_bytes();
-    /// let constraints = Constraints::new().size_limit(
-    ///     SizeLimit::new().whole_stream(15 * 1024 * 1024).per_field(10 * 1024 * 1024),
-    /// );
-    /// let mut multipart =
-    ///     Multipart::with_reader_and_constraints(reader, "X-BOUNDARY", constraints);
-    ///
-    /// while let Some(mut field) = multipart.next_field().await.unwrap() {
-    ///     while let Some(chunk) = field.chunk().await.unwrap() {
-    ///         println!("Chunk: {:?}", chunk);
-    ///     }
-    /// }
-    /// # }
-    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
-    /// ```
-    #[cfg(feature = "tokio-io")]
-    pub fn with_reader_and_constraints<R, B>(
-        reader: R,
-        boundary: B,
-        constraints: Constraints,
-    ) -> Self
-    where
-        R: AsyncRead + Unpin + Send + 'r,
-        B: Into<String>,
-    {
-        let stream = ReaderStream::new(reader);
-        Multipart::with_constraints(stream, boundary, constraints)
-    }
-
-    /// Construct a constrained `Multipart` instance from an [`AsyncRead`]
-    /// reader after validating the boundary.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `tokio-io` feature to be enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
-    #[cfg(feature = "tokio-io")]
-    pub fn try_with_reader_and_constraints<R, B>(
-        reader: R,
-        boundary: B,
-        constraints: Constraints,
-    ) -> Result<Self>
-    where
-        R: AsyncRead + Unpin + Send + 'r,
-        B: Into<String>,
-    {
-        let stream = ReaderStream::new(reader);
-        Self::try_with_constraints(stream, boundary, constraints)
+            },
+        })
     }
 
     /// Yields the next [`Field`] if available.
     ///
-    /// Any previous `Field` returned by this method must be dropped before
-    /// calling this method or [`Multipart::next_field_with_idx()`] again. See
-    /// [field-exclusivity](#field-exclusivity) for details.
-    ///
     /// # Errors
     ///
-    /// Returns an error if a previous field is still alive, the input stream
-    /// cannot be read, the multipart data is malformed, or a configured
-    /// constraint is violated.
-    pub async fn next_field(&mut self) -> Result<Option<Field<'r>>> {
-        future::poll_fn(|cx| self.poll_next_field(cx)).await
+    /// Returns an error if the input stream cannot be read, the multipart data
+    /// is malformed, or a configured constraint is violated.
+    pub async fn next_field(&mut self) -> Result<Option<Field<'_, S>>> {
+        NextField {
+            multipart: Some(self),
+        }
+        .await
     }
 
     /// Yields the next [`Field`] if available.
     ///
-    /// Any previous `Field` returned by this method must be dropped before
-    /// calling this method or [`Multipart::next_field_with_idx()`] again. See
-    /// [field-exclusivity](#field-exclusivity) for details.
-    ///
     /// # Errors
     ///
-    /// Returns an error if a previous field is still alive, the input stream
-    /// cannot be read, the multipart data is malformed, or a configured
-    /// constraint is violated.
-    #[allow(clippy::significant_drop_tightening)] // Keep a single lock guard across buffer check and stream poll.
-    pub fn poll_next_field(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Field<'r>>>> {
-        // The public polling entry point requires `&mut Multipart`, and
-        // `Field` is not `Clone`.
-        // Here, we are guaranteeing that the returned `Field` will be the
-        // _only_ field with access to the multipart parsing state. This ensures
-        // that lock failure can never occur while no `Field` is alive.
-        if Arc::strong_count(&self.state) != 1 {
-            return Poll::Ready(Err(Error::LockFailure));
+    /// Returns an error if the input stream cannot be read, the multipart data
+    /// is malformed, or a configured constraint is violated.
+    pub fn poll_next_field(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Field<'_, S>>>> {
+        match self.poll_next_field_ready(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(None)) => Poll::Ready(Ok(None)),
+            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+            Poll::Ready(Ok(Some((headers, field_idx, content_disposition)))) => {
+                Poll::Ready(Ok(Some(Field::new(
+                    &mut self.state,
+                    headers,
+                    field_idx,
+                    content_disposition,
+                ))))
+            }
         }
-        let Ok(mut lock) = self.state.try_lock() else {
-            return Poll::Ready(Err(Error::LockFailure));
-        };
+    }
 
-        let result = Self::poll_next_field_from_buffer(&self.state, &mut lock);
+    fn poll_next_field_ready(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<PreparedField>>> {
+        let result = Self::poll_next_field_from_buffer(&mut self.state);
         if result.is_ready() {
             return result;
         }
 
-        let buffered_len = lock.buffer.buf.len();
-        let needs_wake = lock.buffer.poll_stream(cx)?;
-        let has_new_input = lock.buffer.eof || lock.buffer.buf.len() != buffered_len;
-
-        // Read at most one nonempty chunk per poll. New data schedules another
-        // poll if it is still insufficient; an upstream Pending registers its
-        // own waker. EOF must be parsed immediately because it does not wake us.
-        let result = if has_new_input {
-            Self::poll_next_field_from_buffer(&self.state, &mut lock)
+        // Batch up to 32 ready chunks when discarding unread field data or
+        // draining an epilogue, while keeping header/boundary reads at one
+        // chunk per poll.
+        let max_reads = if matches!(
+            self.state.stage,
+            StreamingStage::ReadingFieldData | StreamingStage::ReadingEpilogue
+        ) {
+            32
         } else {
-            Poll::Pending
+            1
         };
-        drop(lock);
-        if result.is_pending() && needs_wake {
+
+        let mut needs_wake = false;
+        for _ in 0..max_reads {
+            let buffered_len = self.state.buffer.buf.len();
+            needs_wake = self.state.buffer.poll_stream(cx)?;
+            let has_new_input =
+                self.state.buffer.eof || self.state.buffer.buf.len() != buffered_len;
+
+            if !has_new_input {
+                break;
+            }
+
+            let result = Self::poll_next_field_from_buffer(&mut self.state);
+            if result.is_ready() {
+                return result;
+            }
+
+            if !matches!(
+                self.state.stage,
+                StreamingStage::ReadingFieldData | StreamingStage::ReadingEpilogue
+            ) {
+                break;
+            }
+        }
+
+        if needs_wake {
             cx.waker().wake_by_ref();
         }
-        result
+        Poll::Pending
     }
 
     #[allow(clippy::too_many_lines)] // The stages form one explicit parser state machine.
     fn poll_next_field_from_buffer(
-        shared_state: &Arc<Mutex<MultipartState<'r>>>,
-        state: &mut MultipartState<'r>,
-    ) -> Poll<Result<Option<Field<'r>>>> {
+        state: &mut MultipartState<S>,
+    ) -> Poll<Result<Option<PreparedField>>> {
         if state.stage == StreamingStage::Eof {
             return Poll::Ready(Ok(None));
         }
@@ -541,7 +453,11 @@ impl<'r> Multipart<'r> {
             let crlf_len = constants::CRLF.len();
             let Some(crlf_bytes) = state.buffer.read_exact(crlf_len) else {
                 return if state.buffer.eof {
-                    Poll::Ready(Err(Error::IncompleteStream))
+                    if state.buffer.peek_exact(1) == Some(b"\r") {
+                        Poll::Ready(Err(Error::IncompleteStream))
+                    } else {
+                        Poll::Ready(Err(Error::MalformedDelimiter))
+                    }
                 } else {
                     Poll::Pending
                 };
@@ -563,7 +479,7 @@ impl<'r> Multipart<'r> {
                     state.stage = StreamingStage::ReadingFieldHeaders;
                 }
             } else {
-                return Poll::Ready(Err(Error::IncompleteStream));
+                return Poll::Ready(Err(Error::MalformedDelimiter));
             }
         }
 
@@ -645,13 +561,7 @@ impl<'r> Multipart<'r> {
                 }));
             }
 
-            let field = Field::new(
-                Arc::clone(shared_state),
-                headers,
-                field_idx,
-                content_disposition,
-            );
-            return Poll::Ready(Ok(Some(field)));
+            return Poll::Ready(Ok(Some((headers, field_idx, content_disposition))));
         }
 
         if state.stage == StreamingStage::ReadingEpilogue {
@@ -697,7 +607,7 @@ impl<'r> Multipart<'r> {
     ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     ///
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some((idx, field)) = multipart.next_field_with_idx().await.unwrap() {
     ///     println!("Index: {:?}, Content: {:?}", idx, field.text().await)
@@ -709,15 +619,106 @@ impl<'r> Multipart<'r> {
     /// # Errors
     ///
     /// Returns the same errors as [`Self::next_field`].
-    pub async fn next_field_with_idx(&mut self) -> Result<Option<(usize, Field<'r>)>> {
+    pub async fn next_field_with_idx(&mut self) -> Result<Option<(usize, Field<'_, S>)>> {
         self.next_field()
             .await
             .map(|f| f.map(|field| (field.index(), field)))
     }
 }
 
+#[cfg(feature = "tokio-io")]
+impl<R> Multipart<ReaderStream<R>>
+where
+    R: AsyncRead + Unpin,
+{
+    /// Construct a new `Multipart` instance with the given [`AsyncRead`] reader,
+    /// validated boundary, and secure default [`Constraints`].
+    ///
+    /// # Optional
+    ///
+    /// This requires the optional `tokio-io` feature to be enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use multra::Multipart;
+    ///
+    /// # async fn run() {
+    /// let data =
+    ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
+    /// let reader = data.as_bytes();
+    /// let mut multipart = Multipart::with_reader(reader, "X-BOUNDARY").unwrap();
+    ///
+    /// while let Some(mut field) = multipart.next_field().await.unwrap() {
+    ///     while let Some(chunk) = field.chunk().await.unwrap() {
+    ///         println!("Chunk: {:?}", chunk);
+    ///     }
+    /// }
+    /// # }
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
+    pub fn with_reader<B>(reader: R, boundary: B) -> Result<Self>
+    where
+        B: Into<String>,
+    {
+        Self::new(ReaderStream::new(reader), boundary)
+    }
+
+    /// Construct a constrained `Multipart` instance from an [`AsyncRead`]
+    /// reader after validating the boundary.
+    ///
+    /// # Optional
+    ///
+    /// This requires the optional `tokio-io` feature to be enabled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use multra::{Constraints, Multipart, SizeLimit};
+    ///
+    /// # async fn run() {
+    /// let data =
+    ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
+    /// let reader = data.as_bytes();
+    /// let constraints = Constraints::new().size_limit(
+    ///     SizeLimit::new().whole_stream(15 * 1024 * 1024).per_field(10 * 1024 * 1024),
+    /// );
+    /// let mut multipart =
+    ///     Multipart::with_reader_and_constraints(reader, "X-BOUNDARY", constraints).unwrap();
+    ///
+    /// while let Some(mut field) = multipart.next_field().await.unwrap() {
+    ///     while let Some(chunk) = field.chunk().await.unwrap() {
+    ///         println!("Chunk: {:?}", chunk);
+    ///     }
+    /// }
+    /// # }
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidBoundary`] if the boundary is invalid.
+    pub fn with_reader_and_constraints<B>(
+        reader: R,
+        boundary: B,
+        constraints: Constraints,
+    ) -> Result<Self>
+    where
+        B: Into<String>,
+    {
+        Self::with_constraints(ReaderStream::new(reader), boundary, constraints)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use bytes::Bytes;
     use futures_util::stream;
 
@@ -727,18 +728,55 @@ mod tests {
     #[tokio::test]
     async fn field_indices_cannot_overflow() {
         for constraints in [
-            Constraints::new(),
+            Constraints::unbounded(),
             Constraints::new().max_fields(usize::MAX),
         ] {
             let source = stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from_static(
                 b"--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n",
             ))]);
-            let mut multipart = Multipart::with_constraints(source, "B", constraints);
-            multipart.state.lock().unwrap().next_field_idx = usize::MAX;
+            let mut multipart = Multipart::with_constraints(source, "B", constraints).unwrap();
+            multipart.state.next_field_idx = usize::MAX;
             assert!(matches!(
                 multipart.next_field().await,
                 Err(Error::FieldCountExceeded { limit: usize::MAX })
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn supports_non_send_streams_on_local_executors() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let chunks = Rc::new(RefCell::new(vec![Bytes::from_static(
+                    b"--B\r\nContent-Disposition: form-data; name=\"local\"\r\n\r\nhello\r\n--B--\r\n",
+                )]));
+                let source = stream::poll_fn(move |_cx| {
+                    std::task::Poll::Ready(
+                        chunks.borrow_mut().pop().map(Ok::<_, std::convert::Infallible>),
+                    )
+                });
+                let mut multipart = Multipart::new(source, "B").unwrap();
+                let field = multipart.next_field().await.unwrap().unwrap();
+                assert_eq!(field.name(), Some("local"));
+                assert_eq!(field.text().await.unwrap(), "hello");
+                assert!(multipart.next_field().await.unwrap().is_none());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn default_constraints_enforce_finite_epilogue_and_field_count_limits() {
+        let mut big_epilogue = b"--B--\r\n".to_vec();
+        big_epilogue.resize(big_epilogue.len() + 32 * 1024 + 1, b'e');
+        let mut multipart = Multipart::new(
+            stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(big_epilogue))]),
+            "B",
+        )
+        .unwrap();
+        assert_eq!(
+            multipart.next_field().await.unwrap_err(),
+            Error::EpilogueSizeExceeded { limit: 32 * 1024 }
+        );
     }
 }

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::constants;
 use crate::size_limit::SizeLimit;
 
 /// Represents some rules to be applied on the stream and field's content size
@@ -39,7 +40,7 @@ use crate::size_limit::SizeLimit;
 ///      );
 ///
 /// // Create a `Multipart` instance from a stream and the constraints.
-/// let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints);
+/// let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints).unwrap();
 ///
 /// while let Some(field) = multipart.next_field().await.unwrap() {
 ///     let content = field.text().await.unwrap();
@@ -48,7 +49,7 @@ use crate::size_limit::SizeLimit;
 /// # }
 /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
 /// ```
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[must_use]
 pub struct Constraints {
     pub(crate) size_limit: SizeLimit,
@@ -56,10 +57,33 @@ pub struct Constraints {
     pub(crate) max_fields: Option<usize>,
 }
 
+impl Default for Constraints {
+    fn default() -> Self {
+        Self {
+            size_limit: SizeLimit::default(),
+            allowed_fields: None,
+            max_fields: Some(constants::DEFAULT_MAX_FIELDS),
+        }
+    }
+}
+
 impl Constraints {
-    /// Creates a set of rules with default behaviour.
+    /// Creates a set of rules with secure finite defaults (16 MiB stream,
+    /// 8 MiB per field, 32 KiB preamble/epilogue, 64 KiB headers, 8 KiB
+    /// boundary padding, and at most 1024 fields).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates constraints with unbounded stream, field, epilogue, and field
+    /// count limits while keeping finite preamble, header, and boundary-padding
+    /// protections.
+    pub fn unbounded() -> Self {
+        Self {
+            size_limit: SizeLimit::unbounded(),
+            allowed_fields: None,
+            max_fields: None,
+        }
     }
 
     /// Applies rules on field's content length.
@@ -69,15 +93,16 @@ impl Constraints {
 
     /// Sets the maximum number of fields in a multipart body.
     ///
-    /// No field count limit is configured by default. Every part whose headers
-    /// are parsed counts once, including empty fields, repeated names, and
-    /// fields dropped without reading their data. This is independent of
-    /// [`Self::allowed_fields`] and [`Self::size_limit`].
+    /// Defaults to 1024 fields. Every part whose headers are parsed counts
+    /// once, including empty fields, repeated names, and fields dropped without
+    /// reading their data. This is independent of [`Self::allowed_fields`] and
+    /// [`Self::size_limit`].
     ///
     /// An additional part is rejected with [`crate::Error::FieldCountExceeded`]
     /// before its headers are parsed. A limit of zero accepts an empty
-    /// multipart body only. Even without an explicit limit, the parser rejects
-    /// more than [`usize::MAX`] fields to keep field indices from overflowing.
+    /// multipart body only. Even with [`Self::unlimited_fields`], the parser
+    /// rejects more than [`usize::MAX`] fields to keep field indices from
+    /// overflowing.
     ///
     /// ```
     /// use multra::Constraints;
@@ -86,6 +111,12 @@ impl Constraints {
     /// ```
     pub const fn max_fields(mut self, limit: usize) -> Self {
         self.max_fields = Some(limit);
+        self
+    }
+
+    /// Removes the field-count limit.
+    pub const fn unlimited_fields(mut self) -> Self {
+        self.max_fields = None;
         self
     }
 

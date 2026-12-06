@@ -1,10 +1,10 @@
+use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::{Bytes, BytesMut};
 use encoding_rs::{Encoding, UTF_8};
-use futures_util::stream::{Stream, TryStreamExt};
+use futures_util::stream::{Stream, TryStream, TryStreamExt};
 use http::header::HeaderMap;
 #[cfg(feature = "json")]
 use serde::de::DeserializeOwned;
@@ -23,9 +23,9 @@ use crate::{Error, helpers};
 ///
 /// # Lifetime
 ///
-/// The lifetime of the stream `'r` corresponds to the lifetime of the
-/// underlying `Stream`. If the underlying stream holds no references directly
-/// or transitively, then the lifetime can be `'static`.
+/// A `Field<'a, S>` exclusively borrows its parent [`Multipart<S>`](crate::Multipart)
+/// for lifetime `'a`, ensuring at compile time that at most one field is live
+/// at once.
 ///
 /// # Examples
 ///
@@ -41,7 +41,7 @@ use crate::{Error, helpers};
 ///     name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
 ///
 /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-/// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+/// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
 ///
 /// while let Some(field) = multipart.next_field().await.unwrap() {
 ///     let content = field.text().await.unwrap();
@@ -52,9 +52,8 @@ use crate::{Error, helpers};
 /// ```
 ///
 /// [`Multipart`]: crate::Multipart
-#[derive(Debug)]
-pub struct Field<'r> {
-    state: Arc<Mutex<MultipartState<'r>>>,
+pub struct Field<'a, S> {
+    state: &'a mut MultipartState<S>,
     done: bool,
     headers: HeaderMap,
     content_disposition: ContentDisposition,
@@ -63,9 +62,22 @@ pub struct Field<'r> {
     idx: usize,
 }
 
-impl<'r> Field<'r> {
+impl<S> fmt::Debug for Field<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Field")
+            .field("done", &self.done)
+            .field("headers", &self.headers)
+            .field("content_disposition", &self.content_disposition)
+            .field("content_type", &self.content_type)
+            .field("content_type_charset", &self.content_type_charset)
+            .field("idx", &self.idx)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, S> Field<'a, S> {
     pub(crate) fn new(
-        state: Arc<Mutex<MultipartState<'r>>>,
+        state: &'a mut MultipartState<S>,
         headers: HeaderMap,
         idx: usize,
         content_disposition: ContentDisposition,
@@ -155,7 +167,7 @@ impl<'r> Field<'r> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let bytes = field.bytes().await.unwrap();
@@ -169,7 +181,12 @@ impl<'r> Field<'r> {
     ///
     /// Returns an error if the input stream cannot be read, the multipart data
     /// is malformed, or a configured size limit is exceeded.
-    pub async fn bytes(self) -> crate::Result<Bytes> {
+    pub async fn bytes(self) -> crate::Result<Bytes>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.bytes_with_limit(u64::MAX).await
     }
 
@@ -185,7 +202,12 @@ impl<'r> Field<'r> {
     ///
     /// Returns [`Error::FieldSizeExceeded`] if the collected field data exceeds
     /// `limit` (before copying the excess chunk), or if reading the stream fails.
-    pub async fn bytes_with_limit(self, limit: u64) -> crate::Result<Bytes> {
+    pub async fn bytes_with_limit(self, limit: u64) -> crate::Result<Bytes>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let mut first_chunk: Option<Bytes> = None;
         let mut buf = BytesMut::new();
         let mut collected: u64 = 0;
@@ -254,7 +276,7 @@ impl<'r> Field<'r> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(mut field) = multipart.next_field().await.unwrap() {
     ///     while let Some(chunk) = field.chunk().await.unwrap() {
@@ -269,7 +291,12 @@ impl<'r> Field<'r> {
     ///
     /// Returns an error if the input stream cannot be read, the multipart data
     /// is malformed, or a configured size limit is exceeded.
-    pub async fn chunk(&mut self) -> crate::Result<Option<Bytes>> {
+    pub async fn chunk(&mut self) -> crate::Result<Option<Bytes>>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.try_next().await
     }
 
@@ -297,7 +324,7 @@ impl<'r> Field<'r> {
     /// # async fn run() {
     /// let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\n{ \"name\": \"Alice\" }\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let user = field.json::<User>().await.unwrap();
@@ -313,7 +340,12 @@ impl<'r> Field<'r> {
     /// or it cannot be properly deserialized to target type `T`. For more
     /// details please see [`serde_json::from_slice`].
     #[cfg(feature = "json")]
-    pub async fn json<T: DeserializeOwned>(self) -> crate::Result<T> {
+    pub async fn json<T: DeserializeOwned>(self) -> crate::Result<T>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.json_with_limit(u64::MAX).await
     }
 
@@ -329,7 +361,12 @@ impl<'r> Field<'r> {
     /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or
     /// [`Error::DecodeJson`] if the collected bytes cannot be deserialized as `T`.
     #[cfg(feature = "json")]
-    pub async fn json_with_limit<T: DeserializeOwned>(self, limit: u64) -> crate::Result<T> {
+    pub async fn json_with_limit<T: DeserializeOwned>(self, limit: u64) -> crate::Result<T>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         serde_json::from_slice(&self.bytes_with_limit(limit).await?).map_err(Error::DecodeJson)
     }
 
@@ -353,7 +390,7 @@ impl<'r> Field<'r> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let content = field.text().await.unwrap();
@@ -366,7 +403,12 @@ impl<'r> Field<'r> {
     /// # Errors
     ///
     /// Returns an error if the field cannot be read completely.
-    pub async fn text(self) -> crate::Result<String> {
+    pub async fn text(self) -> crate::Result<String>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.text_with_charset("utf-8").await
     }
 
@@ -376,7 +418,12 @@ impl<'r> Field<'r> {
     ///
     /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or an
     /// error if the stream cannot be read completely.
-    pub async fn text_with_limit(self, limit: u64) -> crate::Result<String> {
+    pub async fn text_with_limit(self, limit: u64) -> crate::Result<String>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.text_with_charset_and_limit("utf-8", limit).await
     }
 
@@ -402,7 +449,7 @@ impl<'r> Field<'r> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let content = field.text_with_charset("utf-8").await.unwrap();
@@ -415,7 +462,12 @@ impl<'r> Field<'r> {
     /// # Errors
     ///
     /// Returns an error if the field cannot be read completely.
-    pub async fn text_with_charset(self, default_encoding: &str) -> crate::Result<String> {
+    pub async fn text_with_charset(self, default_encoding: &str) -> crate::Result<String>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         self.text_with_charset_and_limit(default_encoding, u64::MAX)
             .await
     }
@@ -431,7 +483,12 @@ impl<'r> Field<'r> {
         self,
         default_encoding: &str,
         limit: u64,
-    ) -> crate::Result<String> {
+    ) -> crate::Result<String>
+    where
+        S: TryStream,
+        S::Ok: Into<Bytes>,
+        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let encoding_name = self
             .content_type_charset
             .as_deref()
@@ -457,7 +514,7 @@ impl<'r> Field<'r> {
     /// let data =
     ///     "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"my_text_field\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
     /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
-    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY");
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
     ///
     /// while let Some(field) = multipart.next_field().await.unwrap() {
     ///     let idx = field.index();
@@ -472,21 +529,21 @@ impl<'r> Field<'r> {
     }
 }
 
-impl Stream for Field<'_> {
+impl<S> Stream for Field<'_, S>
+where
+    S: TryStream,
+    S::Ok: Into<Bytes>,
+    S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     type Item = Result<Bytes, Error>;
 
-    #[allow(clippy::significant_drop_tightening)] // Parsing needs one guard for the full poll.
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         if this.done {
             return Poll::Ready(None);
         }
 
-        let Ok(mut lock) = this.state.try_lock() else {
-            return Poll::Ready(Some(Err(Error::LockFailure)));
-        };
-
-        let state = &mut *lock;
+        let state = &mut *this.state;
         let mut read_stream = false;
         let mut needs_wake = false;
 
@@ -512,6 +569,9 @@ impl Stream for Field<'_> {
                     if done {
                         state.stage = StreamingStage::ReadingBoundary;
                         this.done = true;
+                        if bytes.is_empty() {
+                            return Poll::Ready(None);
+                        }
                     }
 
                     return Poll::Ready(Some(Ok(bytes)));
@@ -532,7 +592,6 @@ impl Stream for Field<'_> {
                 Err(err) => break err,
             }
         };
-        drop(lock);
         this.done = true;
         Poll::Ready(Some(Err(error)))
     }

@@ -18,13 +18,28 @@ pub struct SizeLimit {
 }
 
 impl SizeLimit {
-    /// Creates the default size limits.
+    /// Creates the default secure size limits.
     ///
-    /// The whole stream and each field are unbounded, while the preamble is
-    /// limited to 32 KiB, each field's header block to 64 KiB, and each
-    /// boundary's transport padding to 8 KiB.
+    /// By default, the whole stream is limited to 16 MiB, each field to 8 MiB,
+    /// the preamble to 32 KiB, the epilogue to 32 KiB, each field's header
+    /// block to 64 KiB, and each boundary's transport padding to 8 KiB.
+    ///
+    /// Use [`Self::unbounded`] when streaming arbitrarily large bodies with
+    /// explicit external bounds.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates size limits with unbounded whole-stream, per-field, and epilogue
+    /// budgets while retaining finite preamble, header, and boundary-padding
+    /// limits.
+    pub fn unbounded() -> Self {
+        Self {
+            whole_stream: u64::MAX,
+            per_field: u64::MAX,
+            epilogue: u64::MAX,
+            ..Self::default()
+        }
     }
 
     /// Sets size limit for the whole stream.
@@ -49,10 +64,9 @@ impl SizeLimit {
 
     /// Sets the size limit for data after the closing multipart boundary.
     ///
-    /// By default (`u64::MAX`), epilogue size is not bounded independently of
-    /// [`Self::whole_stream`]. Setting a finite limit causes iteration to read
-    /// to EOF after the closing boundary and return
-    /// [`crate::Error::EpilogueSizeExceeded`] if trailing bytes exceed `limit`.
+    /// The default is 32 KiB. Setting `u64::MAX` disables the independent
+    /// epilogue limit; when both `whole_stream` and `epilogue` are `u64::MAX`,
+    /// parsing stops at the closing boundary without waiting for source EOF.
     pub const fn epilogue(mut self, limit: u64) -> Self {
         self.epilogue = limit;
         self

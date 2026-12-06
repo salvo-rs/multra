@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Create a constrained `Multipart` instance for untrusted input.
-    let mut multipart = Multipart::with_constraints(stream, boundary, constraints);
+    let mut multipart = Multipart::with_constraints(stream, boundary, constraints)?;
 
     // Iterate over the fields, use `next_field()` to get the next field.
     while let Some(mut field) = multipart.next_field().await? {
@@ -76,17 +76,12 @@ async fn get_byte_stream_from_somewhere() -> (impl Stream<Item = Result<Bytes, I
 }
 ```
 
-`Multipart::new()` and `Multipart::with_reader()` keep backward-compatible unbounded
-size limits. For untrusted uploads, prefer the constrained constructors.
-Use `Multipart::try_new()` or `Multipart::try_with_constraints()` when the
-boundary has not already been validated by `multra::parse_boundary()`.
-The preamble limit defaults to 32 KiB and can be changed with
-`SizeLimit::preamble()` when MIME compatibility requires a larger value.
-Each boundary's transport padding (spaces and tabs following its marker) is
-limited to 8 KiB by default, independently of field and whole-stream limits.
-Use `SizeLimit::boundary_padding()` to adjust this limit. This applies to
-opening, intermediate, and closing boundaries; excess padding returns
-`Error::BoundaryPaddingSizeExceeded` rather than being treated as field data.
+`Multipart::new()`, `Multipart::with_constraints()`, `Multipart::with_reader()`,
+and `Multipart::with_reader_and_constraints()` validate the boundary and apply
+secure finite defaults (16 MiB whole stream, 8 MiB per field, 32 KiB preamble
+and epilogue, 64 KiB headers, 8 KiB boundary padding, and 1024 fields). Use
+`Constraints::unbounded()` or `SizeLimit::unbounded()` when streaming
+arbitrarily large payloads with external bounds.
 
 To reject bodies containing too many parts, set a field count limit as well:
 
@@ -135,7 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
          );
 
     // Create a `Multipart` instance from a stream and the constraints.
-    let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints);
+    let mut multipart = Multipart::with_constraints(some_stream, "X-BOUNDARY", constraints)?;
 
     while let Some(field) = multipart.next_field().await.unwrap() {
         let content = field.text().await.unwrap();

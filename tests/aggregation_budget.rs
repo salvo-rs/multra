@@ -32,7 +32,7 @@ async fn aggregation_bounds_work_and_wakes_before_continuing() {
         };
         Poll::Ready(Some(Ok::<_, Infallible>(data)))
     });
-    let mut parser = Multipart::new(source, "B");
+    let mut parser = Multipart::new(source, "B").unwrap();
     let field = parser.next_field().await.unwrap().unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());
@@ -69,7 +69,7 @@ async fn aggregation_does_not_yield_after_completed_final_chunk_at_budget_bounda
     }
     chunks.push(Ok(Bytes::from_static(b"x\r\n--B--\r\n")));
 
-    let mut parser = Multipart::new(stream::iter(chunks), "B");
+    let mut parser = Multipart::new(stream::iter(chunks), "B").unwrap();
     let field = parser.next_field().await.unwrap().unwrap();
     let scheduled = Arc::new(WakeCounter(AtomicUsize::new(0)));
     let waker = Waker::from(scheduled.clone());

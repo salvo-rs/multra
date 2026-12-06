@@ -44,7 +44,7 @@ async fn quoted_parameters_decode_pairs_before_percent_encoding_at_every_split()
                 Ok::<_, Infallible>(Bytes::copy_from_slice(&data.as_bytes()[..split])),
                 Ok(Bytes::copy_from_slice(&data.as_bytes()[split..])),
             ]);
-            let mut multipart = Multipart::new(source, "B");
+            let mut multipart = Multipart::new(source, "B").unwrap();
             let field = multipart.next_field().await.unwrap().unwrap();
             assert_eq!(field.name(), Some(name), "{disposition}, split={split}");
             assert_eq!(
@@ -67,7 +67,8 @@ async fn constraints_match_the_unquoted_field_name() {
         .allowed_fields(vec!["admin"])
         .size_limit(SizeLimit::new().for_field("admin", 1));
     let mut multipart =
-        Multipart::with_constraints(stream::iter([Ok::<_, Infallible>(data)]), "B", constraints);
+        Multipart::with_constraints(stream::iter([Ok::<_, Infallible>(data)]), "B", constraints)
+            .unwrap();
     let field = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(field.name(), Some("admin"));
     assert!(matches!(

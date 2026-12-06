@@ -8,7 +8,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (reader, boundary) = get_async_reader_from_somewhere();
 
     // Create a `Multipart` instance from that async reader and the boundary.
-    let mut multipart = Multipart::with_reader(reader, boundary);
+    let mut multipart = Multipart::with_reader(reader, boundary)?;
 
     // Iterate over the fields, use `next_field()` to get the next field.
     while let Some(mut field) = multipart.next_field().await? {
