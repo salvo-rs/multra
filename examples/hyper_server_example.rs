@@ -43,6 +43,7 @@ fn multipart_error_response(error: &Error) -> Response<Full<Bytes>> {
         | Error::DecodeHeaderName { .. }
         | Error::DecodeHeaderValue { .. }
         | Error::IncompleteStream
+        | Error::MalformedDelimiter
         | Error::StreamReadFailed(_)
         | Error::NoMultipart
         | Error::DecodeContentType(_)
@@ -142,6 +143,7 @@ mod tests {
             },
             Error::IncompleteHeaders,
             Error::IncompleteStream,
+            Error::MalformedDelimiter,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::StreamReadFailed(std::io::Error::other("request body failed").into()),
             Error::NoMultipart,

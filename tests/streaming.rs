@@ -90,9 +90,8 @@ async fn pending_reads_resume_after_cancelling_field_futures() {
                 .await
                 .unwrap();
         });
-        assert!(field.chunk().await.unwrap().unwrap().is_empty());
-        completion.await.unwrap();
         assert!(field.chunk().await.unwrap().is_none());
+        completion.await.unwrap();
         drop(field);
         assert!(multipart.next_field().await.unwrap().is_none());
     })

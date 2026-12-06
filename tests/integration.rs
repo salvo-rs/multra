@@ -132,7 +132,7 @@ async fn test_multipart_boundary_prefix_with_invalid_suffix_errors_before_trunca
     let mut m = Multipart::new(stream, "X-BOUNDARY").unwrap();
 
     let field = m.next_field().await.unwrap().unwrap();
-    assert!(field.text().await.is_err());
+    assert_eq!(field.text().await, Err(multra::Error::MalformedDelimiter));
 }
 
 #[tokio::test]
@@ -143,7 +143,7 @@ async fn test_multipart_truncated_boundary_at_eof_errors() {
     let mut m = Multipart::new(stream, "X-BOUNDARY").unwrap();
 
     let field = m.next_field().await.unwrap().unwrap();
-    assert!(field.text().await.is_err());
+    assert_eq!(field.text().await, Err(multra::Error::IncompleteStream));
 }
 
 #[tokio::test]

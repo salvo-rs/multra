@@ -286,22 +286,46 @@ where
             return result;
         }
 
-        let buffered_len = self.state.buffer.buf.len();
-        let needs_wake = self.state.buffer.poll_stream(cx)?;
-        let has_new_input = self.state.buffer.eof || self.state.buffer.buf.len() != buffered_len;
-
-        // Read at most one nonempty chunk per poll. New data schedules another
-        // poll if it is still insufficient; an upstream Pending registers its
-        // own waker. EOF must be parsed immediately because it does not wake us.
-        let result = if has_new_input {
-            Self::poll_next_field_from_buffer(&mut self.state)
+        // Batch up to 32 ready chunks when discarding unread field data or
+        // draining an epilogue, while keeping header/boundary reads at one
+        // chunk per poll.
+        let max_reads = if matches!(
+            self.state.stage,
+            StreamingStage::ReadingFieldData | StreamingStage::ReadingEpilogue
+        ) {
+            32
         } else {
-            Poll::Pending
+            1
         };
-        if result.is_pending() && needs_wake {
+
+        let mut needs_wake = false;
+        for _ in 0..max_reads {
+            let buffered_len = self.state.buffer.buf.len();
+            needs_wake = self.state.buffer.poll_stream(cx)?;
+            let has_new_input =
+                self.state.buffer.eof || self.state.buffer.buf.len() != buffered_len;
+
+            if !has_new_input {
+                break;
+            }
+
+            let result = Self::poll_next_field_from_buffer(&mut self.state);
+            if result.is_ready() {
+                return result;
+            }
+
+            if !matches!(
+                self.state.stage,
+                StreamingStage::ReadingFieldData | StreamingStage::ReadingEpilogue
+            ) {
+                break;
+            }
+        }
+
+        if needs_wake {
             cx.waker().wake_by_ref();
         }
-        result
+        Poll::Pending
     }
 
     #[allow(clippy::too_many_lines)] // The stages form one explicit parser state machine.
@@ -429,7 +453,11 @@ where
             let crlf_len = constants::CRLF.len();
             let Some(crlf_bytes) = state.buffer.read_exact(crlf_len) else {
                 return if state.buffer.eof {
-                    Poll::Ready(Err(Error::IncompleteStream))
+                    if state.buffer.peek_exact(1) == Some(b"\r") {
+                        Poll::Ready(Err(Error::IncompleteStream))
+                    } else {
+                        Poll::Ready(Err(Error::MalformedDelimiter))
+                    }
                 } else {
                     Poll::Pending
                 };
@@ -451,7 +479,7 @@ where
                     state.stage = StreamingStage::ReadingFieldHeaders;
                 }
             } else {
-                return Poll::Ready(Err(Error::IncompleteStream));
+                return Poll::Ready(Err(Error::MalformedDelimiter));
             }
         }
 

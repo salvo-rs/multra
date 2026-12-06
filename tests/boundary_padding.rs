@@ -181,11 +181,18 @@ async fn test_whole_stream_limit_still_counts_discarded_boundary_padding() {
 
 #[tokio::test]
 async fn test_empty_closing_boundary_rejects_non_padding_suffix() {
-    for data in ["--B--junk", "--B-- \tjunk", "--B--\r"] {
+    for (data, expected) in [
+        ("--B--junk", multra::Error::MalformedDelimiter),
+        ("--B-- \tjunk", multra::Error::MalformedDelimiter),
+        ("--B--x", multra::Error::MalformedDelimiter),
+        ("--B--\r", multra::Error::IncompleteStream),
+    ] {
         for chunk_size in [1, data.len()] {
             assert_eq!(
-                padded_fields(data, SizeLimit::new(), chunk_size).await,
-                Err(multra::Error::IncompleteStream)
+                padded_fields(data, SizeLimit::new(), chunk_size)
+                    .await
+                    .unwrap_err(),
+                expected
             );
         }
     }

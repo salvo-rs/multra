@@ -569,6 +569,9 @@ where
                     if done {
                         state.stage = StreamingStage::ReadingBoundary;
                         this.done = true;
+                        if bytes.is_empty() {
+                            return Poll::Ready(None);
+                        }
                     }
 
                     return Poll::Ready(Some(Ok(bytes)));

@@ -16,7 +16,8 @@ static HEADER_DELIMITER_FINDER: LazyLock<Finder<'static>> =
 enum BoundaryMatch {
     Valid,
     Partial,
-    Invalid,
+    Truncated,
+    Malformed,
 }
 
 fn partial_boundary_suffix_len(buf: &[u8], boundary: &[u8]) -> usize {
@@ -52,7 +53,7 @@ fn match_padding_and_crlf(
         return Ok(if eof && allow_eof {
             BoundaryMatch::Valid
         } else if eof {
-            BoundaryMatch::Invalid
+            BoundaryMatch::Truncated
         } else {
             BoundaryMatch::Partial
         });
@@ -61,7 +62,8 @@ fn match_padding_and_crlf(
     Ok(match bytes {
         [b'\r', b'\n', ..] => BoundaryMatch::Valid,
         [b'\r'] if !eof => BoundaryMatch::Partial,
-        _ => BoundaryMatch::Invalid,
+        [b'\r'] => BoundaryMatch::Truncated,
+        _ => BoundaryMatch::Malformed,
     })
 }
 
@@ -75,8 +77,9 @@ fn match_boundary_suffix(
     let suffix = &buf[suffix_start..];
     match suffix {
         [] | [b'-'] if !eof => Ok(BoundaryMatch::Partial),
+        [] | [b'-'] => Ok(BoundaryMatch::Truncated),
         [b'-', b'-', rest @ ..] => match_padding_and_crlf(rest, eof, true, scanned, limit),
-        [] | [b'-', ..] => Ok(BoundaryMatch::Invalid),
+        [b'-', ..] => Ok(BoundaryMatch::Malformed),
         _ => match_padding_and_crlf(suffix, eof, false, scanned, limit),
     }
 }
@@ -352,8 +355,11 @@ impl<S> StreamBuffer<S> {
 
                     return Ok(Some((false, self.buf.split_to(idx))));
                 }
-                BoundaryMatch::Invalid => {
+                BoundaryMatch::Truncated => {
                     return Err(crate::Error::IncompleteStream);
+                }
+                BoundaryMatch::Malformed => {
+                    return Err(crate::Error::MalformedDelimiter);
                 }
             }
         }

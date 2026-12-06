@@ -31,6 +31,9 @@ pub enum Error {
     /// Multipart stream is incomplete.
     IncompleteStream,
 
+    /// A multipart boundary delimiter had an invalid suffix or line ending.
+    MalformedDelimiter,
+
     /// The incoming field size exceeded the maximum limit.
     FieldSizeExceeded {
         limit: u64,
@@ -154,6 +157,7 @@ impl Display for Error {
             }
             Self::IncompleteHeaders => write!(f, "failed to read field complete headers"),
             Self::IncompleteStream => write!(f, "incomplete multipart stream"),
+            Self::MalformedDelimiter => write!(f, "malformed multipart boundary delimiter"),
             Self::NoMultipart => write!(f, "Content-Type is not multipart/form-data"),
             Self::NoBoundary => write!(f, "multipart boundary not found in Content-Type"),
             Self::InvalidBoundary { boundary } => {
@@ -179,6 +183,7 @@ impl std::error::Error for Error {
             | Self::IncompleteFieldData { .. }
             | Self::IncompleteHeaders
             | Self::IncompleteStream
+            | Self::MalformedDelimiter
             | Self::FieldSizeExceeded { .. }
             | Self::StreamSizeExceeded { .. }
             | Self::PreambleSizeExceeded { .. }
@@ -279,6 +284,7 @@ impl PartialEq for Error {
             }
             (Self::IncompleteHeaders, Self::IncompleteHeaders)
             | (Self::IncompleteStream, Self::IncompleteStream)
+            | (Self::MalformedDelimiter, Self::MalformedDelimiter)
             | (Self::NoMultipart, Self::NoMultipart)
             | (Self::NoBoundary, Self::NoBoundary) => true,
             _ => false,
@@ -337,6 +343,7 @@ mod tests {
             Error::IncompleteHeaders,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::IncompleteStream,
+            Error::MalformedDelimiter,
             Error::StreamReadFailed(std::io::Error::other("io").into()),
             Error::NoMultipart,
             Error::InvalidContentType {
