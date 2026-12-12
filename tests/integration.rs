@@ -410,10 +410,10 @@ async fn test_security_oversized_preamble_before_boundary_rejected() {
         m.next_field().await,
         Err(multra::Error::PreambleSizeExceeded { limit: 32_768 })
     ));
-    assert!(matches!(
-        m.next_field().await,
-        Err(multra::Error::PreambleSizeExceeded { limit: 32_768 })
-    ));
+    assert_eq!(
+        m.next_field().await.unwrap_err(),
+        multra::Error::ParserFailed
+    );
 }
 
 #[tokio::test]

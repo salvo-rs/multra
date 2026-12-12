@@ -19,7 +19,8 @@ use crate::{Error, helpers};
 /// this type.
 ///
 /// A stream, parsing, or size-limit error is the final item of this field.
-/// Discard the multipart parser after receiving such an error.
+/// The parent parser then returns [`Error::ParserFailed`]. Local limits on
+/// collection helpers do not fail the field stream or the parent parser.
 ///
 /// # Lifetime
 ///
@@ -548,26 +549,9 @@ where
         let mut needs_wake = false;
 
         let error = loop {
-            match state.buffer.read_field_data(
-                &state.field_boundary_bytes,
-                state.curr_field_name.as_deref(),
-            ) {
+            match state.read_field_chunk() {
                 Ok(Some((done, bytes))) => {
-                    // Saturating add prevents an attacker from overflowing the
-                    // counter back to zero to bypass the size check.
-                    state.curr_field_size_counter = state
-                        .curr_field_size_counter
-                        .saturating_add(bytes.len() as u64);
-
-                    if state.curr_field_size_counter > state.curr_field_size_limit {
-                        break Error::FieldSizeExceeded {
-                            limit: state.curr_field_size_limit,
-                            field_name: state.curr_field_name.clone(),
-                        };
-                    }
-
                     if done {
-                        state.stage = StreamingStage::ReadingBoundary;
                         this.done = true;
                         if bytes.is_empty() {
                             return Poll::Ready(None);
@@ -592,6 +576,7 @@ where
                 Err(err) => break err,
             }
         };
+        state.stage = StreamingStage::Failed;
         this.done = true;
         Poll::Ready(Some(Err(error)))
     }
