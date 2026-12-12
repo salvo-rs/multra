@@ -1,5 +1,41 @@
 # Changelog
 
+## 3.0.0 - 2026-12-12
+
+### Breaking changes and migration
+
+- Removed `Field::bytes_with_limit`, `text_with_limit`,
+  `text_with_charset_and_limit`, and `json_with_limit`. Use
+  `field.with_collection_limit(limit)` followed by `bytes()`, `text()`,
+  `text_with_charset(charset)`, or `json::<T>()` instead. Repeated limits only
+  tighten the bound. The limit counts raw collected bytes and does not alter
+  streaming or parser-wide limits. (#56)
+- Reject repeated `Content-Disposition` and `Content-Type` part headers with
+  `Error::DuplicatePartHeader`, replacing the previous last-value metadata
+  behavior. Other repeated headers retain their order. (#55)
+- Reject size overrides for fields excluded by `Constraints::allowed_fields()`
+  with `Error::DisallowedFieldLimit` during parser construction, independent of
+  builder order. (#55)
+- After a stream, parsing, or parser constraint failure, return
+  `Error::ParserFailed` on subsequent `next_field()` calls without polling the
+  source. A failed field stream yields its original error once, then ends. (#54)
+
+### Features and correctness
+
+- Add `Field::strict_text()` to reject unknown charsets and malformed input with
+  `Error::InvalidText`. Existing `text()` and `text_with_charset()` retain their
+  replacement-decoding behavior. (#56)
+- Share byte accounting between consumed and skipped fields, keeping parser
+  field-size enforcement consistent. Local collection-limit errors leave the
+  parent parser usable so the remaining field data can be skipped. (#54, #56)
+- Validate part metadata and field admission before committing the field index
+  and parser stage. (#55)
+- Add regressions for terminal failures, collection limits and recovery, strict
+  text decoding, duplicate headers, and conflicting constraints. The minimum
+  supported Rust version remains 1.95.
+
+Full changes: https://github.com/salvo-rs/multra/compare/v2.0.0...v3.0.0
+
 ## 2.0.0 - 2026-12-06
 
 ### Breaking changes

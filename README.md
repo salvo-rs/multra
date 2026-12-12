@@ -18,10 +18,35 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multra = "2"
+multra = "3"
 ```
 
 Optional features include `json`, `tokio-io`, `tracing`, and `log`.
+
+## Upgrading from 2.x
+
+Collection limits now use `Field::with_collection_limit(limit)` before decoding:
+
+| 2.x | 3.x |
+| --- | --- |
+| `field.bytes_with_limit(n).await` | `field.with_collection_limit(n).bytes().await` |
+| `field.text_with_limit(n).await` | `field.with_collection_limit(n).text().await` |
+| `field.text_with_charset_and_limit(charset, n).await` | `field.with_collection_limit(n).text_with_charset(charset).await` |
+| `field.json_with_limit::<T>(n).await` | `field.with_collection_limit(n).json::<T>().await` |
+
+Repeated collection limits keep the smallest bound. They limit raw bytes collected
+by the decoding helpers; streaming with `chunk()` still uses the parser's limits.
+Use `strict_text()` to reject unknown charsets and malformed text with
+`Error::InvalidText`; `text()` retains replacement decoding.
+
+Parts with repeated `Content-Disposition` or `Content-Type` headers now return
+`Error::DuplicatePartHeader`. Size overrides for fields excluded by
+`Constraints::allowed_fields()` now fail parser construction with
+`Error::DisallowedFieldLimit`, regardless of builder order.
+
+After a stream, parsing, or parser constraint failure, further `next_field()` calls
+return `Error::ParserFailed` without reading the source. A local collection-limit
+error leaves the parser usable. See the [changelog](CHANGELOG.md) for details.
 
 # Basic Example
 
