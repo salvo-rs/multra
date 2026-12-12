@@ -167,12 +167,16 @@ async fn bounded_field_aggregation_enforces_call_site_limits() {
         Multipart::new(stream::iter([Ok::<_, Infallible>(body.clone())]), "X").unwrap();
     let first = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(
-        first.text_with_charset_and_limit("utf-8", 2).await.unwrap(),
+        first
+            .with_collection_limit(2)
+            .text_with_charset("utf-8")
+            .await
+            .unwrap(),
         "\u{e9}!"
     );
     let second = multipart.next_field().await.unwrap().unwrap();
     assert_eq!(
-        second.text_with_limit(5).await,
+        second.with_collection_limit(5).text().await,
         Err(Error::FieldSizeExceeded {
             limit: 5,
             field_name: Some("too_big".to_owned()),
@@ -186,7 +190,8 @@ async fn bounded_field_aggregation_enforces_call_site_limits() {
             .await
             .unwrap()
             .unwrap()
-            .bytes_with_limit(2)
+            .with_collection_limit(2)
+            .bytes()
             .await
             .unwrap(),
         &b"\xe9!"[..]
@@ -197,7 +202,8 @@ async fn bounded_field_aggregation_enforces_call_site_limits() {
             .await
             .unwrap()
             .unwrap()
-            .bytes_with_limit(9)
+            .with_collection_limit(9)
+            .bytes()
             .await,
         Err(Error::FieldSizeExceeded {
             limit: 9,
@@ -225,7 +231,8 @@ async fn json_with_limit_rejects_oversized_payload_before_deserializing() {
             .await
             .unwrap()
             .unwrap()
-            .json_with_limit::<Item>(8)
+            .with_collection_limit(8)
+            .json::<Item>()
             .await
             .unwrap(),
         Item { id: 7 }
@@ -238,11 +245,72 @@ async fn json_with_limit_rejects_oversized_payload_before_deserializing() {
             .await
             .unwrap()
             .unwrap()
-            .json_with_limit::<Item>(7)
+            .with_collection_limit(7)
+            .json::<Item>()
             .await,
         Err(Error::FieldSizeExceeded {
             limit: 7,
             field_name: Some("meta".to_owned()),
         })
     );
+}
+
+#[tokio::test]
+async fn strict_text_rejects_malformed_data_and_unknown_charsets() {
+    for (label, data, expected) in [("utf-8", 255u8, "\u{fffd}"), ("unknown", b'a', "a")] {
+        let mut body =
+            format!("--X\r\nContent-Type: text/plain; charset={label}\r\n\r\n").into_bytes();
+        body.push(data);
+        body.extend_from_slice(b"\r\n--X--\r\n");
+        let source = || stream::iter([Ok::<_, Infallible>(Bytes::copy_from_slice(&body))]);
+        let mut strict = Multipart::new(source(), "X").unwrap();
+        let mut lossy = Multipart::new(source(), "X").unwrap();
+        assert_eq!(
+            strict
+                .next_field()
+                .await
+                .unwrap()
+                .unwrap()
+                .strict_text()
+                .await,
+            Err(Error::InvalidText)
+        );
+        assert_eq!(
+            lossy
+                .next_field()
+                .await
+                .unwrap()
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_collection_limit_cannot_be_relaxed_and_does_not_change_streaming() {
+    let body = Bytes::from_static(b"--X\r\nContent-Type: text/plain\r\n\r\nabc\r\n--X--\r\n");
+    let source = || stream::iter([Ok::<_, Infallible>(body.clone())]);
+    let mut parser = Multipart::new(source(), "X").unwrap();
+    let field = parser
+        .next_field()
+        .await
+        .unwrap()
+        .unwrap()
+        .with_collection_limit(2)
+        .with_collection_limit(3);
+    assert!(matches!(
+        field.strict_text().await,
+        Err(Error::FieldSizeExceeded { limit: 2, .. })
+    ));
+    let mut parser = Multipart::new(source(), "X").unwrap();
+    let mut field = parser
+        .next_field()
+        .await
+        .unwrap()
+        .unwrap()
+        .with_collection_limit(0);
+    assert_eq!(field.chunk().await.unwrap().unwrap(), "abc");
 }

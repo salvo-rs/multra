@@ -65,7 +65,7 @@ async fn a_local_collection_limit_allows_advancing_to_the_next_field() {
     let mut parser = Multipart::new(source, "B").unwrap();
     let field = parser.next_field().await.unwrap().unwrap();
     assert!(matches!(
-        field.bytes_with_limit(3).await,
+        field.with_collection_limit(3).bytes().await,
         Err(Error::FieldSizeExceeded { .. })
     ));
     let field = parser.next_field().await.unwrap().unwrap();
