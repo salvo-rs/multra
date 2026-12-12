@@ -103,7 +103,6 @@ impl<'a, S> Field<'a, S> {
     /// The field name found in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
     ///
     /// Quoted values decode MIME quoted-pairs before matching field constraints.
-    /// If the header is repeated, the last value is used.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.content_disposition.field_name.as_deref()
@@ -113,8 +112,6 @@ impl<'a, S> Field<'a, S> {
     ///
     /// In quoted values, a backslash escapes the following character. Encode
     /// literal backslashes as `\\` in the quoted header parameter.
-    ///
-    /// If the header is repeated, the last value is used.
     ///
     /// This is untrusted client input. It may contain directory components,
     /// absolute paths, or control characters, including characters produced by
@@ -126,8 +123,6 @@ impl<'a, S> Field<'a, S> {
     }
 
     /// Get the content type of the field.
-    ///
-    /// If the header is repeated, the last value is used, even if it is invalid.
     ///
     /// Returns `None` if the header is invalid or its parameters cannot be
     /// represented faithfully by [`mime::Mime`], such as quoted values with
@@ -141,9 +136,9 @@ impl<'a, S> Field<'a, S> {
 
     /// Get a map of headers as [`HeaderMap`].
     ///
-    /// Repeated values are preserved in their original order and can be read
-    /// with [`HeaderMap::get_all`]. The field metadata accessors use the last
-    /// `Content-Disposition` and `Content-Type` values for compatibility.
+    /// Repeated `Content-Disposition` and `Content-Type` headers are rejected
+    /// before this field is returned. Other repeated values are preserved in
+    /// their original order and can be read with [`HeaderMap::get_all`].
     #[must_use]
     pub const fn headers(&self) -> &HeaderMap {
         &self.headers

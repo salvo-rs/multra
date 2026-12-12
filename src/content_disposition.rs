@@ -11,17 +11,13 @@ pub struct ContentDisposition {
 
 impl ContentDisposition {
     pub fn parse(headers: &HeaderMap) -> Self {
-        headers
-            .get_all(header::CONTENT_DISPOSITION)
-            .iter()
-            .next_back()
-            .map_or_else(
-                || Self {
-                    field_name: None,
-                    file_name: None,
-                },
-                |val| Self::parse_bytes(val.as_bytes()),
-            )
+        headers.get(header::CONTENT_DISPOSITION).map_or_else(
+            || Self {
+                field_name: None,
+                file_name: None,
+            },
+            |val| Self::parse_bytes(val.as_bytes()),
+        )
     }
 
     pub(crate) fn parse_bytes(header: &[u8]) -> Self {
