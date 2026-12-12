@@ -34,6 +34,9 @@ pub enum Error {
     /// A multipart boundary delimiter had an invalid suffix or line ending.
     MalformedDelimiter,
 
+    /// Parsing already failed. The original error was returned by an earlier read.
+    ParserFailed,
+
     /// The incoming field size exceeded the maximum limit.
     FieldSizeExceeded {
         limit: u64,
@@ -157,6 +160,7 @@ impl Display for Error {
             }
             Self::IncompleteHeaders => write!(f, "failed to read field complete headers"),
             Self::IncompleteStream => write!(f, "incomplete multipart stream"),
+            Self::ParserFailed => write!(f, "multipart parser already failed"),
             Self::MalformedDelimiter => write!(f, "malformed multipart boundary delimiter"),
             Self::NoMultipart => write!(f, "Content-Type is not multipart/form-data"),
             Self::NoBoundary => write!(f, "multipart boundary not found in Content-Type"),
@@ -183,6 +187,7 @@ impl std::error::Error for Error {
             | Self::IncompleteFieldData { .. }
             | Self::IncompleteHeaders
             | Self::IncompleteStream
+            | Self::ParserFailed
             | Self::MalformedDelimiter
             | Self::FieldSizeExceeded { .. }
             | Self::StreamSizeExceeded { .. }
@@ -284,6 +289,7 @@ impl PartialEq for Error {
             }
             (Self::IncompleteHeaders, Self::IncompleteHeaders)
             | (Self::IncompleteStream, Self::IncompleteStream)
+            | (Self::ParserFailed, Self::ParserFailed)
             | (Self::MalformedDelimiter, Self::MalformedDelimiter)
             | (Self::NoMultipart, Self::NoMultipart)
             | (Self::NoBoundary, Self::NoBoundary) => true,
@@ -343,6 +349,7 @@ mod tests {
             Error::IncompleteHeaders,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
             Error::IncompleteStream,
+            Error::ParserFailed,
             Error::MalformedDelimiter,
             Error::StreamReadFailed(std::io::Error::other("io").into()),
             Error::NoMultipart,

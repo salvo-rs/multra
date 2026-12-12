@@ -24,7 +24,9 @@ use crate::{Result, constants, helpers};
 /// # Errors and cancellation
 ///
 /// Stop parsing and discard this instance after a stream, parsing, or
-/// constraint error. Recovery after these errors is not guaranteed.
+/// constraint error. Further calls to [`Self::next_field`] return
+/// [`Error::ParserFailed`] without polling the source. A local collection
+/// limit (e.g. [`Field::bytes_with_limit`]) does not fail the parser.
 ///
 /// Cancelling a pending [`Self::next_field`] or [`Field::chunk`] operation keeps
 /// the parsing progress in this instance, so that operation can be retried.
@@ -102,6 +104,31 @@ pub struct MultipartState<S> {
     pub(crate) constraints: Constraints,
 }
 
+impl<S> MultipartState<S> {
+    /// A chunk counts toward the same field limit whether returned or skipped.
+    pub(crate) fn read_field_chunk(&mut self) -> Result<Option<(bool, Bytes)>> {
+        let Some((done, bytes)) = self
+            .buffer
+            .read_field_data(&self.field_boundary_bytes, self.curr_field_name.as_deref())?
+        else {
+            return Ok(None);
+        };
+        self.curr_field_size_counter = self
+            .curr_field_size_counter
+            .saturating_add(bytes.len() as u64);
+        if self.curr_field_size_counter > self.curr_field_size_limit {
+            return Err(Error::FieldSizeExceeded {
+                limit: self.curr_field_size_limit,
+                field_name: self.curr_field_name.clone(),
+            });
+        }
+        if done {
+            self.stage = StreamingStage::ReadingBoundary;
+        }
+        Ok(Some((done, bytes)))
+    }
+}
+
 impl<S> fmt::Debug for MultipartState<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MultipartState")
@@ -174,6 +201,7 @@ pub enum StreamingStage {
     ReadingFieldData,
     ReadingEpilogue,
     Eof,
+    Failed,
 }
 
 impl<S> Multipart<S>
@@ -281,6 +309,20 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Option<PreparedField>>> {
+        if self.state.stage == StreamingStage::Failed {
+            return Poll::Ready(Err(Error::ParserFailed));
+        }
+        let result = self.poll_next_field_inner(cx);
+        if matches!(result, Poll::Ready(Err(_))) {
+            self.state.stage = StreamingStage::Failed;
+        }
+        result
+    }
+
+    fn poll_next_field_inner(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<PreparedField>>> {
         let result = Self::poll_next_field_from_buffer(&mut self.state);
         if result.is_ready() {
             return result;
@@ -367,35 +409,10 @@ where
         }
 
         // The previous field did not finish reading its data.
-        if state.stage == StreamingStage::ReadingFieldData {
-            match state.buffer.read_field_data(
-                &state.field_boundary_bytes,
-                state.curr_field_name.as_deref(),
-            )? {
-                Some((done, bytes)) => {
-                    // Saturating add prevents an attacker from overflowing
-                    // the counter back to zero to bypass the size check.
-                    state.curr_field_size_counter = state
-                        .curr_field_size_counter
-                        .saturating_add(bytes.len() as u64);
-
-                    if state.curr_field_size_counter > state.curr_field_size_limit {
-                        return Poll::Ready(Err(Error::FieldSizeExceeded {
-                            limit: state.curr_field_size_limit,
-                            field_name: state.curr_field_name.clone(),
-                        }));
-                    }
-
-                    if done {
-                        state.stage = StreamingStage::ReadingBoundary;
-                    } else {
-                        return Poll::Pending;
-                    }
-                }
-                None => {
-                    return Poll::Pending;
-                }
-            }
+        if state.stage == StreamingStage::ReadingFieldData
+            && !matches!(state.read_field_chunk()?, Some((true, _)))
+        {
+            return Poll::Pending;
         }
 
         if state.stage == StreamingStage::ReadingBoundary {

@@ -79,12 +79,14 @@ async fn repeated_names_are_counted_and_limit_cannot_be_retried_away() {
             .bytes()
             .await
             .unwrap();
-        for _ in 0..2 {
-            assert!(matches!(
-                multipart.next_field().await,
-                Err(Error::FieldCountExceeded { limit: 1 })
-            ));
-        }
+        assert_eq!(
+            multipart.next_field().await.unwrap_err(),
+            Error::FieldCountExceeded { limit: 1 }
+        );
+        assert_eq!(
+            multipart.next_field().await.unwrap_err(),
+            Error::ParserFailed
+        );
     }
 }
 
