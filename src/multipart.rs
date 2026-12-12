@@ -26,7 +26,7 @@ use crate::{Result, constants, helpers};
 /// Stop parsing and discard this instance after a stream, parsing, or
 /// constraint error. Further calls to [`Self::next_field`] return
 /// [`Error::ParserFailed`] without polling the source. A local collection
-/// limit (e.g. [`Field::bytes_with_limit`]) does not fail the parser.
+/// limit (e.g. [`Field::with_collection_limit`]) does not fail the parser.
 ///
 /// Cancelling a pending [`Self::next_field`] or [`Field::chunk`] operation keeps
 /// the parsing progress in this instance, so that operation can be retried.

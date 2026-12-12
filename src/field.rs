@@ -56,6 +56,7 @@ use crate::{Error, helpers};
 pub struct Field<'a, S> {
     state: &'a mut MultipartState<S>,
     done: bool,
+    collection_limit: u64,
     headers: HeaderMap,
     content_disposition: ContentDisposition,
     content_type: Option<mime::Mime>,
@@ -66,6 +67,7 @@ pub struct Field<'a, S> {
 impl<S> fmt::Debug for Field<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Field")
+            .field("collection_limit", &self.collection_limit)
             .field("done", &self.done)
             .field("headers", &self.headers)
             .field("content_disposition", &self.content_disposition)
@@ -77,6 +79,15 @@ impl<S> fmt::Debug for Field<'_, S> {
 }
 
 impl<'a, S> Field<'a, S> {
+    /// Bound the number of raw bytes collected by `bytes`, text and JSON methods.
+    /// Repeated calls keep the smallest bound. Streaming via [`Self::chunk`]
+    /// is unaffected. The parser's own limits always apply.
+    #[must_use]
+    pub fn with_collection_limit(mut self, limit: u64) -> Self {
+        self.collection_limit = self.collection_limit.min(limit);
+        self
+    }
+
     pub(crate) fn new(
         state: &'a mut MultipartState<S>,
         headers: HeaderMap,
@@ -98,6 +109,7 @@ impl<'a, S> Field<'a, S> {
             content_type_charset,
             idx,
             done: false,
+            collection_limit: u64::MAX,
         }
     }
 
@@ -188,27 +200,7 @@ impl<'a, S> Field<'a, S> {
         S::Ok: Into<Bytes>,
         S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        self.bytes_with_limit(u64::MAX).await
-    }
-
-    /// Collect the field data as [`Bytes`] up to `limit` bytes.
-    ///
-    /// Useful when a multipart stream permits large streamed file parts while
-    /// individual in-memory fields must stay bounded without enumerating every
-    /// field name in [`SizeLimit::for_field`](crate::SizeLimit::for_field).
-    /// Any stricter limit configured on the [`Multipart`](crate::Multipart)
-    /// instance still applies.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::FieldSizeExceeded`] if the collected field data exceeds
-    /// `limit` (before copying the excess chunk), or if reading the stream fails.
-    pub async fn bytes_with_limit(self, limit: u64) -> crate::Result<Bytes>
-    where
-        S: TryStream,
-        S::Ok: Into<Bytes>,
-        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
+        let limit = self.collection_limit;
         let mut first_chunk: Option<Bytes> = None;
         let mut buf = BytesMut::new();
         let mut collected: u64 = 0;
@@ -347,28 +339,7 @@ impl<'a, S> Field<'a, S> {
         S::Ok: Into<Bytes>,
         S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        self.json_with_limit(u64::MAX).await
-    }
-
-    /// Try to deserialize the field data as JSON after collecting at most
-    /// `limit` bytes.
-    ///
-    /// # Optional
-    ///
-    /// This requires the optional `json` feature to be enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or
-    /// [`Error::DecodeJson`] if the collected bytes cannot be deserialized as `T`.
-    #[cfg(feature = "json")]
-    pub async fn json_with_limit<T: DeserializeOwned>(self, limit: u64) -> crate::Result<T>
-    where
-        S: TryStream,
-        S::Ok: Into<Bytes>,
-        S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        serde_json::from_slice(&self.bytes_with_limit(limit).await?).map_err(Error::DecodeJson)
+        serde_json::from_slice(&self.bytes().await?).map_err(Error::DecodeJson)
     }
 
     /// Get the full field data as text.
@@ -413,19 +384,20 @@ impl<'a, S> Field<'a, S> {
         self.text_with_charset("utf-8").await
     }
 
-    /// Get the full field data as text up to `limit` raw bytes.
+    /// Decode text using the declared charset or UTF-8. Reject an unknown
+    /// charset or malformed input instead of substituting characters.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or an
-    /// error if the stream cannot be read completely.
-    pub async fn text_with_limit(self, limit: u64) -> crate::Result<String>
+    /// Returns [`Error::InvalidText`] for decoding errors and propagates read
+    /// and collection errors.
+    pub async fn strict_text(self) -> crate::Result<String>
     where
         S: TryStream,
         S::Ok: Into<Bytes>,
         S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        self.text_with_charset_and_limit("utf-8", limit).await
+        self.decode_text("utf-8", true).await
     }
 
     /// Get the full field data as text given a specific encoding.
@@ -469,22 +441,10 @@ impl<'a, S> Field<'a, S> {
         S::Ok: Into<Bytes>,
         S::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        self.text_with_charset_and_limit(default_encoding, u64::MAX)
-            .await
+        self.decode_text(default_encoding, false).await
     }
 
-    /// Get the full field data as text given a fallback encoding, collecting at
-    /// most `limit` raw bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::FieldSizeExceeded`] if the field exceeds `limit`, or an
-    /// error if the stream cannot be read completely.
-    pub async fn text_with_charset_and_limit(
-        self,
-        default_encoding: &str,
-        limit: u64,
-    ) -> crate::Result<String>
+    async fn decode_text(self, default_encoding: &str, strict: bool) -> crate::Result<String>
     where
         S: TryStream,
         S::Ok: Into<Bytes>,
@@ -495,9 +455,17 @@ impl<'a, S> Field<'a, S> {
             .as_deref()
             .unwrap_or(default_encoding);
 
-        let encoding = Encoding::for_label(encoding_name.as_bytes()).unwrap_or(UTF_8);
-        let bytes = self.bytes_with_limit(limit).await?;
-        Ok(encoding.decode(&bytes).0.into_owned())
+        let encoding = match Encoding::for_label(encoding_name.as_bytes()) {
+            Some(encoding) => encoding,
+            None if strict => return Err(Error::InvalidText),
+            None => UTF_8,
+        };
+        let bytes = self.bytes().await?;
+        let (text, _, malformed) = encoding.decode(&bytes);
+        if strict && malformed {
+            return Err(Error::InvalidText);
+        }
+        Ok(text.into_owned())
     }
 
     /// Get the index of this field in order they appeared in the stream.

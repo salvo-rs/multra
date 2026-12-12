@@ -11,6 +11,9 @@ pub enum Error {
     /// [`constraints`](crate::Constraints::allowed_fields) are added.
     UnknownField { field_name: Option<String> },
 
+    /// Strict text decoding encountered malformed data or an unknown charset.
+    InvalidText,
+
     /// The field data is found incomplete.
     IncompleteFieldData { field_name: Option<String> },
 
@@ -158,6 +161,7 @@ impl Display for Error {
             Self::InvalidContentType { content_type } => {
                 write!(f, "invalid Content-Type syntax: {content_type:?}")
             }
+            Self::InvalidText => write!(f, "invalid text encoding or malformed field data"),
             Self::IncompleteHeaders => write!(f, "failed to read field complete headers"),
             Self::IncompleteStream => write!(f, "incomplete multipart stream"),
             Self::ParserFailed => write!(f, "multipart parser already failed"),
@@ -185,6 +189,7 @@ impl std::error::Error for Error {
             Self::DecodeJson(e) => Some(e),
             Self::UnknownField { .. }
             | Self::IncompleteFieldData { .. }
+            | Self::InvalidText
             | Self::IncompleteHeaders
             | Self::IncompleteStream
             | Self::ParserFailed
@@ -287,7 +292,8 @@ impl PartialEq for Error {
             (Self::DecodeJson(left), Self::DecodeJson(right)) => {
                 left.to_string() == right.to_string()
             }
-            (Self::IncompleteHeaders, Self::IncompleteHeaders)
+            (Self::InvalidText, Self::InvalidText)
+            | (Self::IncompleteHeaders, Self::IncompleteHeaders)
             | (Self::IncompleteStream, Self::IncompleteStream)
             | (Self::ParserFailed, Self::ParserFailed)
             | (Self::MalformedDelimiter, Self::MalformedDelimiter)
