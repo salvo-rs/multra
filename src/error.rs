@@ -189,7 +189,6 @@ impl std::error::Error for Error {
             Self::DecodeJson(e) => Some(e),
             Self::UnknownField { .. }
             | Self::IncompleteFieldData { .. }
-            | Self::InvalidText
             | Self::IncompleteHeaders
             | Self::IncompleteStream
             | Self::ParserFailed
@@ -202,6 +201,7 @@ impl std::error::Error for Error {
             | Self::BoundaryPaddingSizeExceeded { .. }
             | Self::FieldCountExceeded { .. }
             | Self::NoMultipart
+            | Self::InvalidText
             | Self::NoBoundary
             | Self::InvalidContentType { .. }
             | Self::InvalidBoundary { .. } => None,
