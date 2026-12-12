@@ -34,6 +34,12 @@ pub fn convert_raw_headers_to_header_map(
             cause: err.into(),
         })?;
 
+        // Raw access and structured metadata must agree on the same part.
+        if (name == header::CONTENT_TYPE || name == header::CONTENT_DISPOSITION)
+            && headers.contains_key(&name)
+        {
+            return Err(crate::Error::DuplicatePartHeader { name });
+        }
         headers.append(name, value);
     }
 
@@ -42,8 +48,6 @@ pub fn convert_raw_headers_to_header_map(
 
 pub fn parse_content_type(headers: &HeaderMap) -> Option<crate::content_type::ContentType<'_>> {
     headers
-        .get_all(header::CONTENT_TYPE)
-        .iter()
-        .next_back()
+        .get(header::CONTENT_TYPE)
         .and_then(|val| crate::content_type::ContentType::parse_bytes(val.as_bytes()).ok())
 }

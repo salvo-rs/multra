@@ -16,6 +16,9 @@ use crate::error::Error;
 use crate::field::Field;
 use crate::{Result, constants, helpers};
 
+/// Repeated `Content-Disposition` and `Content-Type` headers in a part
+/// are rejected as ambiguous. Other repeated headers retain their order.
+///
 /// Represents the implementation of `multipart/form-data` formatted data.
 ///
 /// This will parse the source stream into [`Field`] instances via
@@ -232,7 +235,8 @@ where
     ///
     /// Returns [`Error::InvalidBoundary`] if the boundary is empty, longer
     /// than 70 bytes, or contains characters that are not valid in a multipart
-    /// boundary.
+    /// boundary. Returns [`Error::DisallowedFieldLimit`] if a size override
+    /// targets a field excluded by the allowlist.
     pub fn with_constraints<B>(stream: S, boundary: B, constraints: Constraints) -> Result<Self>
     where
         B: Into<String>,
@@ -240,6 +244,7 @@ where
         let boundary = boundary.into();
         crate::validate_boundary(&boundary)?;
 
+        constraints.validate()?;
         let mut field_boundary_bytes = Vec::with_capacity(
             constants::CRLF.len() + constants::BOUNDARY_EXT.len() + boundary.len(),
         );
@@ -552,32 +557,20 @@ where
                 }
             };
 
-            state.stage = StreamingStage::ReadingFieldData;
-
-            let field_idx = state.next_field_idx;
-            // The count check before parsing headers also guarantees that the
-            // zero-based field index never wraps, even with no explicit limit.
-            state.next_field_idx += 1;
-
             let content_disposition = ContentDisposition::parse(&headers);
             let field_size_limit = state
                 .constraints
-                .size_limit
-                .extract_size_limit_for(content_disposition.field_name.as_deref());
+                .field_limit(content_disposition.field_name.as_deref())?;
 
+            // Commit a field only after the header block and admission rules agree.
+            let field_idx = state.next_field_idx;
+            state.next_field_idx += 1;
             state
                 .curr_field_name
                 .clone_from(&content_disposition.field_name);
             state.curr_field_size_limit = field_size_limit;
             state.curr_field_size_counter = 0;
-
-            let field_name = content_disposition.field_name.as_deref();
-            if !state.constraints.is_it_allowed(field_name) {
-                return Poll::Ready(Err(Error::UnknownField {
-                    field_name: field_name.map(str::to_owned),
-                }));
-            }
-
+            state.stage = StreamingStage::ReadingFieldData;
             return Poll::Ready(Ok(Some((headers, field_idx, content_disposition))));
         }
 

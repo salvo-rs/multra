@@ -17,6 +17,12 @@ pub enum Error {
     /// Couldn't read the field headers completely.
     IncompleteHeaders,
 
+    /// A part supplied more than one Content-Type or Content-Disposition header.
+    DuplicatePartHeader { name: http::HeaderName },
+
+    /// A configured size override targets a field excluded by the allowlist.
+    DisallowedFieldLimit { field_name: String },
+
     /// Failed to read headers.
     ReadHeaderFailed(httparse::Error),
 
@@ -152,6 +158,10 @@ impl Display for Error {
             Self::FieldCountExceeded { limit } => {
                 write!(f, "multipart field count exceeded limit: {limit}")
             }
+            Self::DuplicatePartHeader { name } => write!(f, "duplicate part header: {name}"),
+            Self::DisallowedFieldLimit { field_name } => {
+                write!(f, "size limit for disallowed field {field_name:?}")
+            }
             Self::ReadHeaderFailed(_) => write!(f, "failed to read headers"),
             Self::StreamReadFailed(_) => write!(f, "failed to read stream"),
             Self::DecodeContentType(_) => write!(f, "failed to decode Content-Type"),
@@ -185,6 +195,8 @@ impl std::error::Error for Error {
             Self::DecodeJson(e) => Some(e),
             Self::UnknownField { .. }
             | Self::IncompleteFieldData { .. }
+            | Self::DuplicatePartHeader { .. }
+            | Self::DisallowedFieldLimit { .. }
             | Self::IncompleteHeaders
             | Self::IncompleteStream
             | Self::ParserFailed
@@ -211,6 +223,14 @@ impl PartialEq for Error {
             | (
                 Self::IncompleteFieldData { field_name: left },
                 Self::IncompleteFieldData { field_name: right },
+            ) => left == right,
+            (
+                Self::DuplicatePartHeader { name: left },
+                Self::DuplicatePartHeader { name: right },
+            ) => left == right,
+            (
+                Self::DisallowedFieldLimit { field_name: left },
+                Self::DisallowedFieldLimit { field_name: right },
             ) => left == right,
             (Self::ReadHeaderFailed(left), Self::ReadHeaderFailed(right)) => left == right,
             (

@@ -124,6 +124,8 @@ impl Constraints {
 
     /// Specify which fields should be allowed, for any unknown field, the
     /// [`next_field`](crate::Multipart::next_field) will throw an error.
+    /// A size override for a field outside this list is a configuration error
+    /// reported when constructing the parser, independent of builder order.
     pub fn allowed_fields<N: Into<String>>(self, allowed_fields: Vec<N>) -> Self {
         let allowed_fields = allowed_fields.into_iter().map(Into::into).collect();
 
@@ -133,9 +135,30 @@ impl Constraints {
         }
     }
 
-    pub(crate) fn is_it_allowed(&self, field: Option<&str>) -> bool {
-        self.allowed_fields
-            .as_ref()
-            .is_none_or(|allowed_fields| field.is_some_and(|field| allowed_fields.contains(field)))
+    pub(crate) fn validate(&self) -> crate::Result<()> {
+        if let Some(allowed) = &self.allowed_fields
+            && let Some(name) = self
+                .size_limit
+                .field_map
+                .keys()
+                .filter(|key| !allowed.contains(*key))
+                .min()
+        {
+            return Err(crate::Error::DisallowedFieldLimit {
+                field_name: name.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn field_limit(&self, field: Option<&str>) -> crate::Result<u64> {
+        if let Some(allowed) = &self.allowed_fields
+            && !field.is_some_and(|name| allowed.contains(name))
+        {
+            return Err(crate::Error::UnknownField {
+                field_name: field.map(str::to_owned),
+            });
+        }
+        Ok(self.size_limit.extract_size_limit_for(field))
     }
 }
