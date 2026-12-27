@@ -5,7 +5,7 @@ use crate::constants;
 /// Represents size limit of the stream to prevent `DoS` attacks.
 ///
 /// Please refer [`Constraints`](crate::Constraints) for more info.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[must_use]
 pub struct SizeLimit {
     pub(crate) whole_stream: u64,

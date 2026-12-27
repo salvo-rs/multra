@@ -39,6 +39,8 @@ fn multipart_error_response(error: &Error) -> Response<Full<Bytes>> {
         Error::UnknownField { .. }
         | Error::IncompleteFieldData { .. }
         | Error::IncompleteHeaders
+        | Error::DuplicatePartHeader { .. }
+        | Error::InvalidText
         | Error::ReadHeaderFailed(_)
         | Error::DecodeHeaderName { .. }
         | Error::DecodeHeaderValue { .. }

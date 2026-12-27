@@ -10,32 +10,35 @@ pub struct ContentDisposition {
 }
 
 impl ContentDisposition {
-    pub fn parse(headers: &HeaderMap) -> Self {
+    pub fn parse(headers: &HeaderMap) -> crate::Result<Self> {
         headers.get(header::CONTENT_DISPOSITION).map_or_else(
-            || Self {
-                field_name: None,
-                file_name: None,
+            || {
+                Ok(Self {
+                    field_name: None,
+                    file_name: None,
+                })
             },
             |val| Self::parse_bytes(val.as_bytes()),
         )
     }
 
-    pub(crate) fn parse_bytes(header: &[u8]) -> Self {
+    pub(crate) fn parse_bytes(header: &[u8]) -> crate::Result<Self> {
         let mut name_raw = None;
         let mut filename_raw = None;
         let mut filename_star_raw = None;
 
         for (key, rest) in content_disposition_parameters(header) {
-            if name_raw.is_none() && key.eq_ignore_ascii_case(b"name") {
-                name_raw = Some(rest);
-            } else if filename_raw.is_none() && key.eq_ignore_ascii_case(b"filename") {
-                filename_raw = Some(rest);
-            } else if filename_star_raw.is_none() && key.eq_ignore_ascii_case(b"filename*") {
-                filename_star_raw = Some(rest);
-            }
-
-            if name_raw.is_some() && filename_raw.is_some() && filename_star_raw.is_some() {
-                break;
+            let slot = if key.eq_ignore_ascii_case(b"name") {
+                &mut name_raw
+            } else if key.eq_ignore_ascii_case(b"filename") {
+                &mut filename_raw
+            } else if key.eq_ignore_ascii_case(b"filename*") {
+                &mut filename_star_raw
+            } else {
+                continue;
+            };
+            if slot.replace(rest).is_some() {
+                return Err(crate::Error::ReadHeaderFailed(httparse::Error::HeaderValue));
             }
         }
 
@@ -51,10 +54,10 @@ impl ContentDisposition {
                     .map(Cow::into_owned)
             });
 
-        Self {
+        Ok(Self {
             field_name,
             file_name,
-        }
+        })
     }
 }
 
@@ -284,7 +287,7 @@ mod tests {
     use super::ContentDisposition;
 
     fn extract(header: &[u8]) -> (Option<String>, Option<String>) {
-        let parsed = ContentDisposition::parse_bytes(header);
+        let parsed = ContentDisposition::parse_bytes(header).unwrap();
         (parsed.field_name, parsed.file_name)
     }
 
