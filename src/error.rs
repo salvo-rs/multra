@@ -7,8 +7,9 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
-    /// An unknown field is detected when multipart
-    /// [`constraints`](crate::Constraints::allowed_fields) are added.
+    /// A field failed [`allowed_fields`](crate::Constraints::allowed_fields)
+    /// or [`require_field_names`](crate::Constraints::require_field_names).
+    /// The name is `None` if it could not be extracted.
     UnknownField { field_name: Option<String> },
 
     /// Strict text decoding encountered malformed data or an unknown charset.
