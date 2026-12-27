@@ -56,6 +56,7 @@ use crate::size_limit::SizeLimit;
 pub struct Constraints {
     pub(crate) size_limit: SizeLimit,
     pub(crate) allowed_fields: Option<HashSet<String>>,
+    require_field_names: bool,
     pub(crate) max_fields: Option<usize>,
 }
 
@@ -64,6 +65,7 @@ impl Default for Constraints {
         Self {
             size_limit: SizeLimit::default(),
             allowed_fields: None,
+            require_field_names: false,
             max_fields: Some(constants::DEFAULT_MAX_FIELDS),
         }
     }
@@ -84,6 +86,7 @@ impl Constraints {
         Self {
             size_limit: SizeLimit::unbounded(),
             allowed_fields: None,
+            require_field_names: false,
             max_fields: None,
         }
     }
@@ -122,6 +125,25 @@ impl Constraints {
         self
     }
 
+    /// Require a non-blank field name on every part, without enumerating the
+    /// permitted names. Anonymous fields are accepted by default.
+    ///
+    /// [`Multipart::next_field`](crate::Multipart::next_field) returns
+    /// [`Error::UnknownField`](crate::Error::UnknownField) if no name can be
+    /// extracted from a `form-data` disposition or the name is empty or all
+    /// whitespace. Accepted names are preserved verbatim for matching against
+    /// [`Self::allowed_fields`] and per-field size limits.
+    ///
+    /// ```
+    /// use multra::Constraints;
+    ///
+    /// let constraints = Constraints::new().require_field_names();
+    /// ```
+    pub const fn require_field_names(mut self) -> Self {
+        self.require_field_names = true;
+        self
+    }
+
     /// Specify which fields should be allowed, for any unknown field, the
     /// [`next_field`](crate::Multipart::next_field) will throw an error.
     /// A size override for a field outside this list is a configuration error
@@ -152,9 +174,13 @@ impl Constraints {
     }
 
     pub(crate) fn field_limit(&self, field: Option<&str>) -> crate::Result<u64> {
-        if let Some(allowed) = &self.allowed_fields
-            && !field.is_some_and(|name| allowed.contains(name))
-        {
+        let missing_name =
+            self.require_field_names && field.is_none_or(|name| name.trim().is_empty());
+        let disallowed = self
+            .allowed_fields
+            .as_ref()
+            .is_some_and(|allowed| !field.is_some_and(|name| allowed.contains(name)));
+        if missing_name || disallowed {
             return Err(crate::Error::UnknownField {
                 field_name: field.map(str::to_owned),
             });

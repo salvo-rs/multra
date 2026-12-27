@@ -119,6 +119,12 @@ reading. The next part beyond the limit returns `Error::FieldCountExceeded`
 before its headers are parsed. Field count defaults to 1024; use
 `Constraints::unlimited_fields()` or `Constraints::unbounded()` to remove it.
 
+To accept arbitrary field names while rejecting anonymous parts, use
+`Constraints::new().require_field_names()`. If the parser cannot extract
+a name or the name is empty or all whitespace, `next_field()` returns
+`Error::UnknownField`. This option preserves the spelling of accepted
+names and works with `allowed_fields` and per-field limits.
+
 ## Prevent Denial of Service (DoS) Attacks
 
 This crate provides APIs to prevent potential DoS attacks with fine grained control.
