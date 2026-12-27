@@ -120,10 +120,10 @@ before its headers are parsed. Field count defaults to 1024; use
 `Constraints::unlimited_fields()` or `Constraints::unbounded()` to remove it.
 
 To accept arbitrary field names while rejecting anonymous parts, use
-`Constraints::new().require_field_names()`. A missing, unparseable, empty,
-or whitespace-only name returns `Error::UnknownField` before the field is
-returned. This option preserves the original spelling of accepted names
-and can be combined with `allowed_fields` and per-field limits.
+`Constraints::new().require_field_names()`. If the parser cannot extract
+a name or the name is empty or all whitespace, `next_field()` returns
+`Error::UnknownField`. This option preserves the spelling of accepted
+names and works with `allowed_fields` and per-field limits.
 
 ## Prevent Denial of Service (DoS) Attacks
 
