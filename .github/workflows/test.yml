@@ -86,6 +86,9 @@ jobs:
     - name: check fuzz target
       run: cargo check --manifest-path fuzz/Cargo.toml
 
+    - name: Replay JSON reader cases
+      run: cargo test --manifest-path fuzz/Cargo.toml --bin fuzz_json_reader
+
   check_fmt_and_docs:
     name: Checking fmt, clippy, and docs
     runs-on: ubuntu-latest
@@ -127,9 +130,11 @@ jobs:
       run: |
         cargo fuzz build fuzz_multipart_bytes
         cargo fuzz build fuzz_chunk_invariance
+        cargo fuzz build fuzz_json_reader
 
     - name: Run corpus and bounded mutations
-      timeout-minutes: 3
+      timeout-minutes: 5
       run: |
         cargo fuzz run fuzz_multipart_bytes fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
         cargo fuzz run fuzz_chunk_invariance fuzz/corpus/fuzz_multipart_bytes -- -max_total_time=45 -timeout=5 -max_len=16384
+        cargo fuzz run fuzz_json_reader fuzz/corpus/fuzz_json_reader -- -max_total_time=45 -timeout=5 -max_len=16384
