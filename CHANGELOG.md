@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.0 - 2026-12-27
+
+- Add `Constraints::require_field_names()` to reject missing or blank field
+  names. Anonymous fields remain allowed by default. Constraints can now be
+  cloned. (#59)
+- Parse headerless parts and reject repeated `name`, `filename` or `filename*`
+  parameters in a single Content-Disposition header. (#57)
+- Apply field limits consistently across chunk boundaries and avoid extra
+  copies when decoding valid UTF-8. (#57)
+
 ## 3.0.0 - 2026-12-12
 
 ### Breaking changes and migration
