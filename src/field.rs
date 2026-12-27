@@ -456,11 +456,18 @@ impl<'a, S> Field<'a, S> {
             None => UTF_8,
         };
         let bytes = self.bytes().await?;
-        let (text, _, malformed) = encoding.decode(&bytes);
-        if strict && malformed {
-            return Err(Error::InvalidText);
+        let (encoding, skip) = Encoding::for_bom(&bytes).unwrap_or((encoding, 0));
+        let bytes = bytes.slice(skip..);
+        if encoding == UTF_8 && (strict || std::str::from_utf8(&bytes).is_ok()) {
+            return String::from_utf8(bytes.into()).map_err(|_| Error::InvalidText);
         }
-        Ok(text.into_owned())
+        if strict {
+            return encoding
+                .decode_without_bom_handling_and_without_replacement(&bytes)
+                .map(std::borrow::Cow::into_owned)
+                .ok_or(Error::InvalidText);
+        }
+        Ok(encoding.decode_without_bom_handling(&bytes).0.into_owned())
     }
 
     /// Get the index of this field in order they appeared in the stream.

@@ -110,9 +110,12 @@ pub struct MultipartState<S> {
 impl<S> MultipartState<S> {
     /// A chunk counts toward the same field limit whether returned or skipped.
     pub(crate) fn read_field_chunk(&mut self) -> Result<Option<(bool, Bytes)>> {
-        let Some((done, bytes)) = self
-            .buffer
-            .read_field_data(&self.field_boundary_bytes, self.curr_field_name.as_deref())?
+        let Some((done, bytes)) = self.buffer.read_field_data(
+            &self.field_boundary_bytes,
+            self.curr_field_name.as_deref(),
+            self.curr_field_size_limit
+                .saturating_sub(self.curr_field_size_counter),
+        )?
         else {
             return Ok(None);
         };
@@ -439,6 +442,11 @@ where
         if state.stage == StreamingStage::DeterminingBoundaryType {
             let ext_len = constants::BOUNDARY_EXT.len();
             let Some(next_bytes) = state.buffer.peek_exact(ext_len) else {
+                if let Some([byte]) = state.buffer.peek_exact(1)
+                    && !matches!(byte, b'-' | b'\r' | b' ' | b'\t')
+                {
+                    return Poll::Ready(Err(Error::MalformedDelimiter));
+                }
                 return if state.buffer.eof {
                     Poll::Ready(Err(Error::IncompleteStream))
                 } else {
@@ -473,13 +481,12 @@ where
             }
 
             let crlf_len = constants::CRLF.len();
+            if state.buffer.peek_exact(1) != Some(b"\r") {
+                return Poll::Ready(Err(Error::MalformedDelimiter));
+            }
             let Some(crlf_bytes) = state.buffer.read_exact(crlf_len) else {
                 return if state.buffer.eof {
-                    if state.buffer.peek_exact(1) == Some(b"\r") {
-                        Poll::Ready(Err(Error::IncompleteStream))
-                    } else {
-                        Poll::Ready(Err(Error::MalformedDelimiter))
-                    }
+                    Poll::Ready(Err(Error::IncompleteStream))
                 } else {
                     Poll::Pending
                 };
@@ -557,7 +564,7 @@ where
                 }
             };
 
-            let content_disposition = ContentDisposition::parse(&headers);
+            let content_disposition = ContentDisposition::parse(&headers)?;
             let field_size_limit = state
                 .constraints
                 .field_limit(content_disposition.field_name.as_deref())?;

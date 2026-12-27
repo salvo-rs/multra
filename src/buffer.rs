@@ -203,7 +203,8 @@ impl<S> StreamBuffer<S> {
         // In field data, `self.buf` only holds an unresolved boundary prefix or
         // partial padding, so coalescing a small overlap resolves split markers
         // without copying 16 KiB out of large payload chunks.
-        let coalesce_limit = if self.awaiting_field_delimiter {
+        let coalesce_limit = if self.awaiting_field_delimiter && self.boundary_padding_scanned == 0
+        {
             self.field_boundary_finder.needle().len().saturating_add(64)
         } else {
             16 * 1024
@@ -233,6 +234,10 @@ impl<S> StreamBuffer<S> {
     pub fn read_headers(&mut self) -> Option<Bytes> {
         self.verified_padding_len = None;
         self.awaiting_field_delimiter = false;
+        // The boundary line has already consumed its own CRLF.
+        if self.buf.starts_with(b"\r\n") {
+            return self.read_exact(2);
+        }
         let pattern = constants::CRLF_CRLF.as_bytes();
         let haystack = &self.buf[self.header_search_start..];
         #[cfg(test)]
@@ -313,6 +318,7 @@ impl<S> StreamBuffer<S> {
         &mut self,
         boundary: &[u8],
         field_name: Option<&str>,
+        remaining: u64,
     ) -> crate::Result<Option<(bool, Bytes)>> {
         self.awaiting_field_delimiter = false;
         trace!("finding next field: {:?}", field_name);
@@ -329,6 +335,11 @@ impl<S> StreamBuffer<S> {
         let b_len = boundary.len();
 
         if let Some(idx) = self.field_boundary_finder.find(&self.buf) {
+            // Account for confirmed payload before interpreting a broken suffix,
+            // just as if the payload arrived in a separate chunk.
+            if idx as u64 > remaining {
+                return Ok(Some((false, self.buf.split_to(idx))));
+            }
             match match_boundary_suffix(
                 &self.buf,
                 idx + b_len,

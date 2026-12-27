@@ -77,3 +77,54 @@ async fn header_values_share_source_bytes_without_copying() {
         "expected X-Shared HeaderValue to slice source Bytes directly"
     );
 }
+
+#[tokio::test]
+async fn headerless_fields_and_limits_are_split_independent() {
+    let constraints = multra::Constraints::new().size_limit(multra::SizeLimit::new().per_field(6));
+    for end in ["--", "-junk", "-"] {
+        let body = format!("--B\r\n\r\na\r\n\r\nb\r\n--B\r\n\r\n1234567\r\n--B{end}");
+        for split in 0..=body.len() {
+            let input = stream::iter([
+                Ok::<_, Infallible>(Bytes::copy_from_slice(&body.as_bytes()[..split])),
+                Ok(Bytes::copy_from_slice(&body.as_bytes()[split..])),
+            ]);
+            let mut parts = Multipart::with_constraints(input, "B", constraints.clone()).unwrap();
+            let field = parts.next_field().await.unwrap().unwrap();
+            assert!(field.headers().is_empty());
+            assert_eq!(field.bytes().await.unwrap(), "a\r\n\r\nb");
+            assert!(matches!(
+                parts.next_field().await.unwrap().unwrap().bytes().await,
+                Err(Error::FieldSizeExceeded { .. })
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_suffix_does_not_wait_for_more_input() {
+    use futures_util::{FutureExt, StreamExt};
+    for prefix in ["--Bx", "--B\n", "--B--x", "--B x"] {
+        let input = stream::iter([Ok::<_, Infallible>(Bytes::from_static(prefix.as_bytes()))])
+            .chain(stream::pending());
+        let mut parts = Multipart::new(input, "B").unwrap();
+        assert!(matches!(
+            parts.next_field().now_or_never(),
+            Some(Err(Error::MalformedDelimiter))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn reject_repeated_disposition_parameters_before_admission() {
+    for key in ["NAME", "Filename", "filename*"] {
+        let body = format!(
+            "--B\r\nContent-Disposition: form-data; name=a; filename=b; filename*=UTF-8''c; {key}=d\r\n\r\nx\r\n--B--"
+        );
+        let mut parts =
+            Multipart::new(stream::iter([Ok::<_, Infallible>(Bytes::from(body))]), "B").unwrap();
+        assert!(matches!(
+            parts.next_field().await,
+            Err(Error::ReadHeaderFailed(httparse::Error::HeaderValue))
+        ));
+    }
+}
