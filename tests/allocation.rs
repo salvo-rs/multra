@@ -10,22 +10,40 @@ struct AllocationProbe;
 
 static TRACK: AtomicBool = AtomicBool::new(false);
 static LARGEST_REQUEST: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static REALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static COALESCE_BUFFER_ALLOCS: AtomicUsize = AtomicUsize::new(0);
+static COALESCE_MIN_BYTES: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-fn record(size: usize) {
+fn record_alloc(size: usize) {
     if TRACK.load(Ordering::Relaxed) {
         LARGEST_REQUEST.fetch_max(size, Ordering::Relaxed);
+        ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if size >= COALESCE_MIN_BYTES.load(Ordering::Relaxed) {
+            COALESCE_BUFFER_ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn record_realloc(new_size: usize) {
+    if TRACK.load(Ordering::Relaxed) {
+        LARGEST_REQUEST.fetch_max(new_size, Ordering::Relaxed);
+        REALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if new_size >= COALESCE_MIN_BYTES.load(Ordering::Relaxed) {
+            COALESCE_BUFFER_ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
 unsafe impl GlobalAlloc for AllocationProbe {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
+        record_alloc(layout.size());
         // SAFETY: Forward the caller's allocator contract unchanged.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
+        record_alloc(layout.size());
         // SAFETY: Forward the caller's allocator contract unchanged.
         unsafe { System.alloc_zeroed(layout) }
     }
@@ -36,7 +54,7 @@ unsafe impl GlobalAlloc for AllocationProbe {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
+        record_realloc(new_size);
         // SAFETY: Forward the caller's allocator contract unchanged.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
@@ -201,4 +219,63 @@ async fn assert_partial_boundary_overlap_stays_small(huge: usize) {
         largest_headers_alloc < 16 * 1024,
         "max_headers(usize::MAX) allocated {largest_headers_alloc} bytes"
     );
+
+    assert_shared_buffer_coalesce_allocates_once().await;
+}
+
+async fn assert_shared_buffer_coalesce_allocates_once() {
+    // Retaining a `Bytes` slice yielded by `field.chunk()` keeps the remaining
+    // partial-boundary tail in `StreamBuffer` shared (`try_into_mut()` fails).
+    // Coalescing the next chunk must allocate the combined buffer once rather
+    // than allocating `bytes.len()` and immediately reallocating to append.
+    let boundary = "B".repeat(64);
+    let partial_suffix = format!("\r\n--{}", &boundary[..63]);
+    let mut first_vec = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=f\r\n\r\nretained-payload{partial_suffix}"
+    )
+    .into_bytes();
+    first_vec.shrink_to_fit();
+    let first_chunk = Bytes::from(first_vec);
+
+    let mut second_vec = format!("!tail-payload\r\n--{boundary}--\r\n").into_bytes();
+    second_vec.shrink_to_fit();
+    let second_chunk = Bytes::from(second_vec);
+
+    let source = stream::iter([Ok::<_, Infallible>(first_chunk), Ok(second_chunk)]);
+    let mut multipart =
+        Multipart::with_constraints(source, boundary, Constraints::unbounded()).unwrap();
+    let mut field = multipart.next_field().await.unwrap().unwrap();
+    let retained_first = field.chunk().await.unwrap().unwrap();
+    assert_eq!(retained_first, "retained-payload");
+
+    COALESCE_MIN_BYTES.store(partial_suffix.len(), Ordering::Relaxed);
+    COALESCE_BUFFER_ALLOCS.store(0, Ordering::Relaxed);
+    ALLOC_COUNT.store(0, Ordering::Relaxed);
+    REALLOC_COUNT.store(0, Ordering::Relaxed);
+    LARGEST_REQUEST.store(0, Ordering::Relaxed);
+    TRACK.store(true, Ordering::Relaxed);
+    let coalesced_chunk = field.chunk().await.unwrap().unwrap();
+    let eof_chunk = field.chunk().await.unwrap();
+    TRACK.store(false, Ordering::Relaxed);
+    COALESCE_MIN_BYTES.store(usize::MAX, Ordering::Relaxed);
+
+    let buffer_allocs = COALESCE_BUFFER_ALLOCS.load(Ordering::Relaxed);
+    let reallocs = REALLOC_COUNT.load(Ordering::Relaxed);
+    let total_allocs = ALLOC_COUNT.load(Ordering::Relaxed);
+
+    assert!(eof_chunk.is_none());
+    assert_eq!(
+        coalesced_chunk,
+        format!("{partial_suffix}!tail-payload").as_bytes()
+    );
+    assert_eq!(retained_first, "retained-payload");
+    assert_eq!(
+        reallocs, 0,
+        "coalescing shared partial boundary should not reallocate (got {reallocs} reallocs)"
+    );
+    assert_eq!(
+        buffer_allocs, 1,
+        "coalescing shared partial boundary should allocate buffer at most once (got {buffer_allocs} buffer allocs, {total_allocs} total allocs)"
+    );
+    assert!(multipart.next_field().await.unwrap().is_none());
 }

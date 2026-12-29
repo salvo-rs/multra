@@ -218,10 +218,20 @@ impl<S> StreamBuffer<S> {
             16 * 1024
         };
         let append_len = data.len().min(coalesce_limit);
-        let mut buf = std::mem::take(&mut self.buf)
-            .try_into_mut()
-            .unwrap_or_else(|bytes| BytesMut::from(bytes.as_ref()));
-        buf.extend_from_slice(&data.split_to(append_len));
+        let split = data.split_to(append_len);
+        let buf = match std::mem::take(&mut self.buf).try_into_mut() {
+            Ok(mut buf) => {
+                buf.reserve(append_len);
+                buf.extend_from_slice(&split);
+                buf
+            }
+            Err(bytes) => {
+                let mut buf = BytesMut::with_capacity(bytes.len() + append_len);
+                buf.extend_from_slice(&bytes);
+                buf.extend_from_slice(&split);
+                buf
+            }
+        };
         self.buf = buf.freeze();
         self.pending = data;
     }
@@ -490,6 +500,36 @@ mod tests {
             }
             buffer.push_chunk(Bytes::from_static(b"X: y\r\n\r\n"));
             assert_eq!(buffer.read_headers().unwrap().as_ref(), b"X: y\r\n\r\n");
+        }
+    }
+
+    #[test]
+    fn push_chunk_coalesces_shared_and_unique_buffers_with_pending_tail() {
+        for retain_clone in [false, true] {
+            let mut buffer = buffer();
+            let first = Bytes::from(b"prefix\r\n--".to_vec());
+            let retained = retain_clone.then(|| first.clone());
+            buffer.push_chunk(first);
+
+            // Split off `prefix` so `self.buf` holds the 4-byte partial boundary
+            // `\r\n--` (either uniquely owned or still shared with `retained`).
+            let head = buffer.read_exact(6).unwrap();
+            assert_eq!(head.as_ref(), b"prefix");
+            if !retain_clone {
+                drop(head);
+            }
+
+            buffer.awaiting_field_delimiter = true;
+            let large_tail = vec![b'x'; 256];
+            buffer.push_chunk(Bytes::from(large_tail));
+
+            // Coalesce window in `awaiting_field_delimiter` mode is `needle.len() + 64` (69 bytes).
+            let expected_coalesced = 4 + (buffer.field_boundary_finder.needle().len() + 64);
+            assert_eq!(buffer.buf.len(), expected_coalesced);
+            assert_eq!(buffer.pending.len(), 256 - (expected_coalesced - 4));
+            assert_eq!(&buffer.buf[..4], b"\r\n--");
+            assert!(buffer.buf[4..].iter().all(|&b| b == b'x'));
+            drop(retained);
         }
     }
 
