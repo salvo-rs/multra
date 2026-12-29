@@ -154,6 +154,46 @@ impl<S> fmt::Debug for MultipartState<S> {
 
 type PreparedField = (HeaderMap, usize, ContentDisposition);
 
+fn parse_part_headers(header_bytes: &Bytes, max_headers: usize) -> Result<HeaderMap> {
+    let max_headers = max_headers.min(constants::MAX_SUPPORTED_HEADERS);
+    let finish = |status: httparse::Status<(usize, &[httparse::Header<'_>])>| match status {
+        httparse::Status::Complete((consumed, raw_headers)) => {
+            // The buffer and header parser must agree on where the
+            // header block ends. Otherwise a bare-LF empty line can
+            // make bytes from the field body disappear as headers.
+            if consumed != header_bytes.len() {
+                return Err(Error::ReadHeaderFailed(httparse::Error::NewLine));
+            }
+            helpers::convert_raw_headers_to_header_map(header_bytes, raw_headers)
+        }
+        httparse::Status::Partial => Err(Error::IncompleteHeaders),
+    };
+
+    let mut stack_headers = [httparse::EMPTY_HEADER; constants::DEFAULT_MAX_HEADERS];
+    if max_headers <= stack_headers.len() {
+        let status = httparse::parse_headers(header_bytes, &mut stack_headers[..max_headers])
+            .map_err(Error::ReadHeaderFailed)?;
+        return finish(status);
+    }
+
+    match httparse::parse_headers(header_bytes, &mut stack_headers) {
+        Ok(status) => finish(status),
+        Err(httparse::Error::TooManyHeaders) => {
+            // Each valid header line requires at least `a:\n` (3 bytes), so a
+            // block of `len` bytes cannot contain more than `len / 3` valid
+            // headers. One extra slot ensures any trailing line is still parsed
+            // rather than misreported as `TooManyHeaders` when `max_headers` is
+            // very large (e.g. `usize::MAX`).
+            let cap = max_headers.min((header_bytes.len() / 3).saturating_add(1));
+            let mut heap_headers = vec![httparse::EMPTY_HEADER; cap];
+            let status = httparse::parse_headers(header_bytes, &mut heap_headers)
+                .map_err(Error::ReadHeaderFailed)?;
+            finish(status)
+        }
+        Err(err) => Err(Error::ReadHeaderFailed(err)),
+    }
+}
+
 struct NextField<'a, S> {
     multipart: Option<&'a mut Multipart<S>>,
 }
@@ -540,29 +580,7 @@ where
                 }));
             }
 
-            let mut headers = [httparse::EMPTY_HEADER; constants::MAX_HEADERS];
-
-            let headers = match httparse::parse_headers(&header_bytes, &mut headers)
-                .map_err(Error::ReadHeaderFailed)?
-            {
-                httparse::Status::Complete((consumed, raw_headers)) => {
-                    // The buffer and header parser must agree on where the
-                    // header block ends. Otherwise a bare-LF empty line can
-                    // make bytes from the field body disappear as headers.
-                    if consumed != header_bytes.len() {
-                        return Poll::Ready(Err(Error::ReadHeaderFailed(httparse::Error::NewLine)));
-                    }
-                    match helpers::convert_raw_headers_to_header_map(&header_bytes, raw_headers) {
-                        Ok(headers) => headers,
-                        Err(err) => {
-                            return Poll::Ready(Err(err));
-                        }
-                    }
-                }
-                httparse::Status::Partial => {
-                    return Poll::Ready(Err(Error::IncompleteHeaders));
-                }
-            };
+            let headers = parse_part_headers(&header_bytes, state.constraints.max_headers)?;
 
             let content_disposition = ContentDisposition::parse(&headers)?;
             let field_size_limit = state

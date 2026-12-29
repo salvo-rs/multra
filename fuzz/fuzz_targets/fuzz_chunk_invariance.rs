@@ -15,6 +15,8 @@ struct FieldSnapshot {
     index: usize,
     name: Option<String>,
     file_name: Option<String>,
+    file_name_raw: Option<String>,
+    has_extended_file_name: bool,
     content_type: Option<String>,
     headers: Vec<(String, Vec<u8>)>,
     payload: Vec<u8>,
@@ -55,6 +57,8 @@ fn collect_snapshot(
         let index = field.index();
         let name = field.name().map(str::to_owned);
         let file_name = field.file_name().map(str::to_owned);
+        let file_name_raw = field.file_name_raw().map(str::to_owned);
+        let has_extended_file_name = field.has_extended_file_name();
         let content_type = field.content_type().map(|m| m.to_string());
         let headers = field
             .headers()
@@ -70,6 +74,8 @@ fn collect_snapshot(
             index,
             name,
             file_name,
+            file_name_raw,
+            has_extended_file_name,
             content_type,
             headers,
             payload,

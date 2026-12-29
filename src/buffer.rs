@@ -22,11 +22,19 @@ enum BoundaryMatch {
 
 fn partial_boundary_suffix_len(buf: &[u8], boundary: &[u8]) -> usize {
     let max_len = buf.len().min(boundary.len().saturating_sub(1));
+    if max_len == 0 {
+        return 0;
+    }
 
-    (1..=max_len)
-        .rev()
-        .find(|len| buf[buf.len() - len..] == boundary[..*len])
-        .unwrap_or(0)
+    let first = boundary[0];
+    let tail = &buf[buf.len() - max_len..];
+    for pos in memchr::memchr_iter(first, tail) {
+        let candidate_len = max_len - pos;
+        if tail[pos + 1..] == boundary[1..candidate_len] {
+            return candidate_len;
+        }
+    }
+    0
 }
 
 fn match_padding_and_crlf(
@@ -482,6 +490,95 @@ mod tests {
             }
             buffer.push_chunk(Bytes::from_static(b"X: y\r\n\r\n"));
             assert_eq!(buffer.read_headers().unwrap().as_ref(), b"X: y\r\n\r\n");
+        }
+    }
+
+    fn naive_partial_boundary_suffix_len(buf: &[u8], boundary: &[u8]) -> usize {
+        let max_len = buf.len().min(boundary.len().saturating_sub(1));
+
+        (1..=max_len)
+            .rev()
+            .find(|len| buf[buf.len() - len..] == boundary[..*len])
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn partial_boundary_suffix_len_matches_naive_reference_exhaustively() {
+        let boundaries: &[&[u8]] = &[
+            b"",
+            b"-",
+            b"--",
+            b"--B",
+            b"---B",
+            b"----B",
+            b"\r\n--B",
+            b"\r\n----B",
+            b"\r\n--\r\n--B",
+            b"aaaaab",
+            b"abababac",
+            b"\r\n--------------------------98765432109876543210",
+        ];
+
+        for boundary in boundaries {
+            assert_eq!(
+                super::partial_boundary_suffix_len(b"", boundary),
+                naive_partial_boundary_suffix_len(b"", boundary)
+            );
+            assert_eq!(
+                super::partial_boundary_suffix_len(b"payload without marker", boundary),
+                naive_partial_boundary_suffix_len(b"payload without marker", boundary)
+            );
+
+            for prefix in [
+                &b""[..],
+                b"x",
+                b"-",
+                b"--",
+                b"\r",
+                b"\r\n",
+                b"\r\n--",
+                b"aaaa",
+            ] {
+                for suffix_len in 0..=boundary.len() {
+                    let mut buf = prefix.to_vec();
+                    buf.extend_from_slice(&boundary[..suffix_len]);
+                    assert_eq!(
+                        super::partial_boundary_suffix_len(&buf, boundary),
+                        naive_partial_boundary_suffix_len(&buf, boundary),
+                        "boundary={boundary:?}, buf={buf:?}"
+                    );
+                }
+            }
+        }
+
+        // Exhaustively check all 4-symbol buffers up to length 6 against all
+        // non-empty 4-symbol boundaries up to length 5.
+        let alphabet = *b"\r\n-B";
+        for b_len in 0..=5 {
+            let b_combos = 1usize << (2 * b_len);
+            for b_mask in 0..b_combos {
+                let mut boundary = [0u8; 5];
+                for (i, slot) in boundary.iter_mut().take(b_len).enumerate() {
+                    *slot = alphabet[(b_mask >> (2 * i)) & 3];
+                }
+                let boundary = &boundary[..b_len];
+
+                for buf_len in 0..=6 {
+                    let buf_combos = 1usize << (2 * buf_len);
+                    for buf_mask in 0..buf_combos {
+                        let mut buf = [0u8; 6];
+                        for (i, slot) in buf.iter_mut().take(buf_len).enumerate() {
+                            *slot = alphabet[(buf_mask >> (2 * i)) & 3];
+                        }
+                        let buf = &buf[..buf_len];
+                        assert_eq!(
+                            super::partial_boundary_suffix_len(buf, boundary),
+                            naive_partial_boundary_suffix_len(buf, boundary),
+                            "boundary={boundary:?}, buf={buf:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
