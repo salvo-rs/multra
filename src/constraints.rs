@@ -136,9 +136,10 @@ impl Constraints {
     /// stack fast path for typical parts and allocates only when a part has
     /// more than 32 headers, bounded by both `limit` and [`SizeLimit::headers`].
     ///
-    /// Parts with more headers than `limit` fail with
-    /// `Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)`. A limit of
-    /// zero accepts headerless parts (`--boundary\r\n\r\n...`) only.
+    /// Parts with more headers than `limit` — or exceeding [`http::HeaderMap`]'s
+    /// maximum capacity (32,768 header entries and 24,576 distinct header names)
+    /// — fail with `Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)`. A
+    /// limit of zero accepts headerless parts (`--boundary\r\n\r\n...`) only.
     ///
     /// ```
     /// use multra::Constraints;

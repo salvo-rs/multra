@@ -8,7 +8,17 @@ pub fn convert_raw_headers_to_header_map(
     header_bytes: &Bytes,
     raw_headers: &[Header<'_>],
 ) -> crate::Result<HeaderMap> {
-    let mut headers = HeaderMap::with_capacity(raw_headers.len());
+    if raw_headers.len() > crate::constants::MAX_SUPPORTED_HEADERS {
+        return Err(crate::Error::ReadHeaderFailed(
+            httparse::Error::TooManyHeaders,
+        ));
+    }
+    let mut headers = HeaderMap::try_with_capacity(
+        raw_headers
+            .len()
+            .min(crate::constants::MAX_HEADER_MAP_PREALLOC),
+    )
+    .map_err(|_| crate::Error::ReadHeaderFailed(httparse::Error::TooManyHeaders))?;
     let base = header_bytes.as_ptr().addr();
 
     for raw_header in raw_headers {
@@ -40,7 +50,9 @@ pub fn convert_raw_headers_to_header_map(
         {
             return Err(crate::Error::DuplicatePartHeader { name });
         }
-        headers.append(name, value);
+        headers
+            .try_append(name, value)
+            .map_err(|_| crate::Error::ReadHeaderFailed(httparse::Error::TooManyHeaders))?;
     }
 
     Ok(headers)

@@ -275,3 +275,76 @@ async fn configurable_max_headers_supports_larger_and_unbounded_caps() {
         Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
     );
 }
+
+#[tokio::test]
+async fn rejects_header_counts_beyond_headermap_capacity_without_panicking() {
+    use std::fmt::Write as _;
+
+    use multra::{Constraints, SizeLimit};
+
+    let permissive = Constraints::new().max_headers(usize::MAX).size_limit(
+        SizeLimit::new()
+            .whole_stream(1024 * 1024)
+            .headers(512 * 1024),
+    );
+
+    // 40,000 short headers exceed `http::HeaderMap`'s 32,768-entry capacity and
+    // must fail cleanly with `TooManyHeaders` instead of panicking.
+    let mut forty_thousand = String::with_capacity(220_000);
+    forty_thousand.push_str("--B\r\nContent-Disposition: form-data; name=\"f\"\r\n");
+    for _ in 0..40_000 {
+        forty_thousand.push_str("x:1\r\n");
+    }
+    forty_thousand.push_str("\r\npayload\r\n--B--\r\n");
+
+    let mut over_total_cap = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(forty_thousand))]),
+        "B",
+        permissive.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        over_total_cap.next_field().await.unwrap_err(),
+        Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+    );
+
+    // 25,000 distinct header names exceed `http::HeaderMap`'s 24,576-key table
+    // limit even though total headers <= 32,768; `try_append` must reject cleanly.
+    let mut distinct_overflow = String::with_capacity(260_000);
+    distinct_overflow.push_str("--B\r\nContent-Disposition: form-data; name=\"f\"\r\n");
+    for idx in 0..25_000 {
+        writeln!(distinct_overflow, "h{idx}:1\r").unwrap();
+    }
+    distinct_overflow.push_str("\r\npayload\r\n--B--\r\n");
+
+    let mut over_key_cap = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(distinct_overflow))]),
+        "B",
+        permissive.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        over_key_cap.next_field().await.unwrap_err(),
+        Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+    );
+
+    // 30,000 repeated headers (> 24,576 prealloc cap, <= 32,768 total cap) still
+    // succeed without `HeaderMap::with_capacity` panicking.
+    let mut thirty_thousand_repeated = String::with_capacity(160_000);
+    thirty_thousand_repeated.push_str("--B\r\nContent-Disposition: form-data; name=\"f\"\r\n");
+    for _ in 0..30_000 {
+        thirty_thousand_repeated.push_str("x:1\r\n");
+    }
+    thirty_thousand_repeated.push_str("\r\npayload\r\n--B--\r\n");
+
+    let mut within_total_cap = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(thirty_thousand_repeated))]),
+        "B",
+        permissive,
+    )
+    .unwrap();
+    let field = within_total_cap.next_field().await.unwrap().unwrap();
+    assert_eq!(field.headers().len(), 30_001);
+    assert_eq!(field.bytes().await.unwrap(), "payload");
+    assert!(within_total_cap.next_field().await.unwrap().is_none());
+}

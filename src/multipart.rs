@@ -155,6 +155,7 @@ impl<S> fmt::Debug for MultipartState<S> {
 type PreparedField = (HeaderMap, usize, ContentDisposition);
 
 fn parse_part_headers(header_bytes: &Bytes, max_headers: usize) -> Result<HeaderMap> {
+    let max_headers = max_headers.min(constants::MAX_SUPPORTED_HEADERS);
     let finish = |status: httparse::Status<(usize, &[httparse::Header<'_>])>| match status {
         httparse::Status::Complete((consumed, raw_headers)) => {
             // The buffer and header parser must agree on where the
