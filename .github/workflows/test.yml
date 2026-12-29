@@ -89,6 +89,9 @@ jobs:
     - name: Replay JSON reader cases
       run: cargo test --manifest-path fuzz/Cargo.toml --bin fuzz_json_reader
 
+    - name: Replay chunk invariance cases
+      run: cargo test --manifest-path fuzz/Cargo.toml --bin fuzz_chunk_invariance
+
   check_fmt_and_docs:
     name: Checking fmt, clippy, and docs
     runs-on: ubuntu-latest

@@ -38,7 +38,6 @@ doc = false
 [[bin]]
 name = "fuzz_chunk_invariance"
 path = "fuzz_targets/fuzz_chunk_invariance.rs"
-test = false
 doc = false
 
 [[bin]]
