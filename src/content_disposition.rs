@@ -1,12 +1,25 @@
 use std::borrow::Cow;
+use std::fmt;
 
 use encoding_rs::Encoding;
 use http::header::{self, HeaderMap};
 
-#[derive(Debug)]
 pub struct ContentDisposition {
     pub(crate) field_name: Option<String>,
     pub(crate) file_name: Option<String>,
+    file_name_raw: Option<String>,
+    has_extended_file_name: bool,
+}
+
+impl fmt::Debug for ContentDisposition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContentDisposition")
+            .field("field_name", &self.field_name)
+            .field("file_name", &self.file_name)
+            .field("file_name_raw", &self.file_name_raw())
+            .field("has_extended_file_name", &self.has_extended_file_name)
+            .finish()
+    }
 }
 
 impl ContentDisposition {
@@ -16,24 +29,38 @@ impl ContentDisposition {
                 Ok(Self {
                     field_name: None,
                     file_name: None,
+                    file_name_raw: None,
+                    has_extended_file_name: false,
                 })
             },
             |val| Self::parse_bytes(val.as_bytes()),
         )
     }
 
+    pub(crate) fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+
+    pub(crate) fn file_name_raw(&self) -> Option<&str> {
+        self.file_name_raw.as_deref().or(self.file_name.as_deref())
+    }
+
+    pub(crate) const fn has_extended_file_name(&self) -> bool {
+        self.has_extended_file_name
+    }
+
     pub(crate) fn parse_bytes(header: &[u8]) -> crate::Result<Self> {
-        let mut name_raw = None;
-        let mut filename_raw = None;
-        let mut filename_star_raw = None;
+        let mut name_param = None;
+        let mut filename_param = None;
+        let mut filename_star_param = None;
 
         for (key, rest) in content_disposition_parameters(header) {
             let slot = if key.eq_ignore_ascii_case(b"name") {
-                &mut name_raw
+                &mut name_param
             } else if key.eq_ignore_ascii_case(b"filename") {
-                &mut filename_raw
+                &mut filename_param
             } else if key.eq_ignore_ascii_case(b"filename*") {
-                &mut filename_star_raw
+                &mut filename_star_param
             } else {
                 continue;
             };
@@ -42,21 +69,28 @@ impl ContentDisposition {
             }
         }
 
-        let field_name = name_raw
-            .and_then(|raw| extract_parameter_value(raw, false))
+        let field_name = name_param
+            .and_then(extract_raw_parameter_value)
             .map(Cow::into_owned);
 
-        let file_name = filename_star_raw
+        let (file_name, file_name_raw, has_extended_file_name) = filename_star_param
             .and_then(extract_extended_parameter_value)
-            .or_else(|| {
-                filename_raw
-                    .and_then(|raw| extract_parameter_value(raw, true))
-                    .map(Cow::into_owned)
-            });
+            .map_or_else(
+                || {
+                    filename_param
+                        .and_then(extract_filename_values)
+                        .map_or((None, None, false), |(decoded, raw_override)| {
+                            (Some(decoded), raw_override, false)
+                        })
+                },
+                |extended| (Some(extended), None, true),
+            );
 
         Ok(Self {
             field_name,
             file_name,
+            file_name_raw,
+            has_extended_file_name,
         })
     }
 }
@@ -166,14 +200,29 @@ fn parse_unquoted_value(header: &[u8]) -> Option<&[u8]> {
     (!value.contains(&b'"')).then_some(value)
 }
 
-fn extract_parameter_value(raw: &[u8], decode_percent_encoding: bool) -> Option<Cow<'_, str>> {
+fn extract_raw_parameter_value(raw: &[u8]) -> Option<Cow<'_, str>> {
     let trimmed = trim_ascii_ws_start(raw);
     let (bytes, is_escaped) = if trimmed.starts_with(b"\"") {
         parse_quoted_value(trimmed)?
     } else {
         (parse_unquoted_value(trimmed)?, false)
     };
-    decode_value(bytes, is_escaped, decode_percent_encoding)
+    unquote_parameter_bytes(bytes, is_escaped)
+}
+
+fn extract_filename_values(raw: &[u8]) -> Option<(String, Option<String>)> {
+    let raw_value = extract_raw_parameter_value(raw)?;
+
+    // Quoted-pairs belong to the header syntax. Bytes introduced by percent
+    // decoding are filename data and must not be unescaped a second time.
+    if raw_value.contains('%')
+        && let Some(decoded) = decode_percent_bytes(raw_value.as_bytes())
+        && let Ok(decoded_value) = String::from_utf8(decoded)
+    {
+        return Some((decoded_value, Some(raw_value.into_owned())));
+    }
+
+    Some((raw_value.into_owned(), None))
 }
 
 fn extract_extended_parameter_value(raw: &[u8]) -> Option<String> {
@@ -227,39 +276,23 @@ fn decode_obs_text_latin1(bytes: &[u8], is_escaped: bool) -> Option<String> {
     Some(out)
 }
 
-fn decode_value(
-    bytes: &[u8],
-    is_escaped: bool,
-    decode_percent_encoding: bool,
-) -> Option<Cow<'_, str>> {
-    let value = if let Ok(utf8) = std::str::from_utf8(bytes) {
+fn unquote_parameter_bytes(bytes: &[u8], is_escaped: bool) -> Option<Cow<'_, str>> {
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
         if is_escaped {
             let mut unquoted = String::with_capacity(utf8.len());
             let mut chars = utf8.chars();
             while let Some(ch) = chars.next() {
                 unquoted.push(if ch == '\\' { chars.next()? } else { ch });
             }
-            Cow::Owned(unquoted)
+            Some(Cow::Owned(unquoted))
         } else {
-            Cow::Borrowed(utf8)
+            Some(Cow::Borrowed(utf8))
         }
     } else {
         // Preserve raw obs-text octets (0x80..=0xFF) using their 1:1 ISO-8859-1
         // mapping rather than dropping `filename` to `None`.
-        Cow::Owned(decode_obs_text_latin1(bytes, is_escaped)?)
-    };
-
-    // Quoted-pairs belong to the header syntax. Bytes introduced by percent
-    // decoding are filename data and must not be unescaped a second time.
-    if decode_percent_encoding
-        && value.contains('%')
-        && let Some(decoded) = decode_percent_bytes(value.as_bytes())
-        && let Ok(decoded_value) = String::from_utf8(decoded)
-    {
-        return Some(Cow::Owned(decoded_value));
+        decode_obs_text_latin1(bytes, is_escaped).map(Cow::Owned)
     }
-
-    Some(value)
 }
 
 fn decode_extended_value(bytes: &[u8]) -> Option<String> {
@@ -477,12 +510,48 @@ mod tests {
 
     #[test]
     fn test_content_disposition_preserves_raw_obs_text_octets_in_filenames() {
-        let (name, filename) =
-            extract(b"form-data; name=\"upload\"; filename=\"report-\xe9%20final.bin\"");
-        assert_eq!(name.as_deref(), Some("upload"));
-        assert_eq!(filename.as_deref(), Some("report-\u{e9} final.bin"));
+        let parsed = ContentDisposition::parse_bytes(
+            b"form-data; name=\"upload\"; filename=\"report-\xe9%20final.bin\"",
+        )
+        .unwrap();
+        assert_eq!(parsed.field_name.as_deref(), Some("upload"));
+        assert_eq!(parsed.file_name(), Some("report-\u{e9} final.bin"));
+        assert_eq!(parsed.file_name_raw(), Some("report-\u{e9}%20final.bin"));
+        assert!(!parsed.has_extended_file_name());
 
         let (_, escaped_filename) = extract(b"form-data; name=upload; filename=\"a\\\xff.bin\"");
         assert_eq!(escaped_filename.as_deref(), Some("a\u{ff}.bin"));
+    }
+
+    #[test]
+    fn test_content_disposition_raw_filename_and_extended_flag() {
+        let plain = ContentDisposition::parse_bytes(
+            br#"form-data; name="upload"; filename="report%20final%2f2026.pdf""#,
+        )
+        .unwrap();
+        assert_eq!(plain.file_name(), Some("report final/2026.pdf"));
+        assert_eq!(plain.file_name_raw(), Some("report%20final%2f2026.pdf"));
+        assert!(!plain.has_extended_file_name());
+
+        let extended = ContentDisposition::parse_bytes(
+            br#"form-data; name="upload"; filename="fallback%20.txt"; filename*=UTF-8''%E4%BD%A0%E5%A5%BD%2520.txt"#,
+        )
+        .unwrap();
+        assert_eq!(extended.file_name(), Some("你好%20.txt"));
+        assert_eq!(extended.file_name_raw(), Some("你好%20.txt"));
+        assert!(extended.has_extended_file_name());
+
+        let fallback = ContentDisposition::parse_bytes(
+            br#"form-data; name="upload"; filename="fallback%20.txt"; filename*=unknown''invalid"#,
+        )
+        .unwrap();
+        assert_eq!(fallback.file_name(), Some("fallback .txt"));
+        assert_eq!(fallback.file_name_raw(), Some("fallback%20.txt"));
+        assert!(!fallback.has_extended_file_name());
+
+        let none = ContentDisposition::parse_bytes(br#"form-data; name="text""#).unwrap();
+        assert_eq!(none.file_name(), None);
+        assert_eq!(none.file_name_raw(), None);
+        assert!(!none.has_extended_file_name());
     }
 }

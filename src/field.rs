@@ -123,6 +123,13 @@ impl<'a, S> Field<'a, S> {
 
     /// The file name found in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header.
     ///
+    /// When an RFC 5987 / RFC 8187 `filename*` parameter is present and valid,
+    /// its decoded value takes precedence over `filename`. In regular `filename`
+    /// parameters, quoted-pairs (`\x`) are unescaped first, and valid UTF-8
+    /// `%XX` byte sequences are then percent-decoded once (invalid sequences
+    /// are preserved verbatim). Use [`Self::file_name_raw`] when you want
+    /// regular `filename` values without `%XX` percent-decoding.
+    ///
     /// In quoted values, a backslash escapes the following character. Encode
     /// literal backslashes as `\\` in the quoted header parameter.
     ///
@@ -132,7 +139,57 @@ impl<'a, S> Field<'a, S> {
     /// a storage name or validate it against your application's filename policy.
     #[must_use]
     pub fn file_name(&self) -> Option<&str> {
-        self.content_disposition.file_name.as_deref()
+        self.content_disposition.file_name()
+    }
+
+    /// The file name found in the [`Content-Disposition`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition) header,
+    /// without `%XX` percent-decoding on regular `filename` parameters.
+    ///
+    /// - When the filename came from a valid RFC 5987 / RFC 8187 `filename*`
+    ///   parameter (see [`Self::has_extended_file_name`]), returns its decoded
+    ///   value because `filename*` is explicitly percent-encoded on the wire.
+    /// - When the filename came from a regular `filename` parameter, returns
+    ///   the quote-unescaped value verbatim without decoding `%XX` sequences
+    ///   (preserving literal names such as `report%20final.pdf` or
+    ///   `100%2f200.txt`).
+    ///
+    /// Like [`Self::file_name`], this is untrusted client input and may still
+    /// contain path separators, backslashes, or control characters. Never use
+    /// it directly as a filesystem path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use bytes::Bytes;
+    /// use futures_util::stream::once;
+    /// use multra::Multipart;
+    ///
+    /// # async fn run() {
+    /// let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; \
+    ///     name=\"upload\"; filename=\"report%20final.pdf\"\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
+    /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
+    ///
+    /// let field = multipart.next_field().await.unwrap().unwrap();
+    /// assert_eq!(field.file_name(), Some("report final.pdf"));
+    /// assert_eq!(field.file_name_raw(), Some("report%20final.pdf"));
+    /// assert!(!field.has_extended_file_name());
+    /// # }
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
+    /// ```
+    #[must_use]
+    pub fn file_name_raw(&self) -> Option<&str> {
+        self.content_disposition.file_name_raw()
+    }
+
+    /// Returns `true` if [`Self::file_name`] and [`Self::file_name_raw`] were
+    /// resolved from a valid RFC 5987 / RFC 8187 `filename*` parameter rather
+    /// than a regular `filename` parameter.
+    #[must_use]
+    pub const fn has_extended_file_name(&self) -> bool {
+        self.content_disposition.has_extended_file_name()
     }
 
     /// Get the content type of the field.

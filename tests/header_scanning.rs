@@ -128,3 +128,150 @@ async fn reject_repeated_disposition_parameters_before_admission() {
         ));
     }
 }
+
+fn part_with_extra_headers(extra_count: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut body = String::from("--B\r\nContent-Disposition: form-data; name=\"f\"\r\n");
+    for idx in 0..extra_count {
+        writeln!(body, "X-Extra-{idx}: value-{idx}\r").unwrap();
+    }
+    body.push_str("\r\npayload\r\n--B--\r\n");
+    body
+}
+
+#[tokio::test]
+async fn configurable_max_headers_enforces_default_and_smaller_caps() {
+    use multra::{Constraints, SizeLimit};
+
+    // Default limit is 32 headers total (Content-Disposition + 31 extra headers).
+    let exact_default = part_with_extra_headers(31);
+    let mut parser = Multipart::new(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(exact_default))]),
+        "B",
+    )
+    .unwrap();
+    let field = parser.next_field().await.unwrap().unwrap();
+    assert_eq!(field.headers().len(), 32);
+    assert_eq!(field.bytes().await.unwrap(), "payload");
+    assert!(parser.next_field().await.unwrap().is_none());
+
+    let over_default = part_with_extra_headers(32);
+    for constraints in [Constraints::new(), Constraints::unbounded()] {
+        let mut parser = Multipart::with_constraints(
+            stream::iter([Ok::<_, Infallible>(Bytes::from(over_default.clone()))]),
+            "B",
+            constraints,
+        )
+        .unwrap();
+        assert_eq!(
+            parser.next_field().await.unwrap_err(),
+            Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+        );
+    }
+
+    // Tighter limit (< 32) enforced on stack fast path, independent of builder order.
+    let two_headers = part_with_extra_headers(1);
+    let three_headers = part_with_extra_headers(2);
+    for constraints in [
+        Constraints::new()
+            .max_headers(2)
+            .allowed_fields(vec!["f"])
+            .size_limit(SizeLimit::new().per_field(64)),
+        Constraints::new()
+            .allowed_fields(vec!["f"])
+            .size_limit(SizeLimit::new().per_field(64))
+            .max_headers(2),
+    ] {
+        let mut ok_parser = Multipart::with_constraints(
+            stream::iter([Ok::<_, Infallible>(Bytes::from(two_headers.clone()))]),
+            "B",
+            constraints.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            ok_parser
+                .next_field()
+                .await
+                .unwrap()
+                .unwrap()
+                .headers()
+                .len(),
+            2
+        );
+
+        let mut err_parser = Multipart::with_constraints(
+            stream::iter([Ok::<_, Infallible>(Bytes::from(three_headers.clone()))]),
+            "B",
+            constraints,
+        )
+        .unwrap();
+        assert_eq!(
+            err_parser.next_field().await.unwrap_err(),
+            Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+        );
+    }
+
+    // Zero limit accepts headerless parts only.
+    let mut headerless = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from_static(
+            b"--B\r\n\r\nbody\r\n--B--\r\n",
+        ))]),
+        "B",
+        Constraints::new().max_headers(0),
+    )
+    .unwrap();
+    let field = headerless.next_field().await.unwrap().unwrap();
+    assert!(field.headers().is_empty());
+    assert_eq!(field.bytes().await.unwrap(), "body");
+    assert!(headerless.next_field().await.unwrap().is_none());
+
+    let mut one_header_zero_limit = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(part_with_extra_headers(0)))]),
+        "B",
+        Constraints::new().max_headers(0),
+    )
+    .unwrap();
+    assert_eq!(
+        one_header_zero_limit.next_field().await.unwrap_err(),
+        Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+    );
+}
+
+#[tokio::test]
+async fn configurable_max_headers_supports_larger_and_unbounded_caps() {
+    use multra::Constraints;
+
+    let forty_eight_headers = part_with_extra_headers(47);
+    for chunk_width in [7, forty_eight_headers.len()] {
+        for max_headers in [48, 64, usize::MAX] {
+            let chunks = forty_eight_headers
+                .as_bytes()
+                .chunks(chunk_width)
+                .map(|chunk| Ok::<_, Infallible>(Bytes::copy_from_slice(chunk)));
+            let mut parser = Multipart::with_constraints(
+                stream::iter(chunks),
+                "B",
+                Constraints::new().max_headers(max_headers),
+            )
+            .unwrap();
+            let field = parser.next_field().await.unwrap().unwrap();
+            assert_eq!(field.headers().len(), 48);
+            assert_eq!(field.headers()["x-extra-46"], "value-46");
+            assert_eq!(field.bytes().await.unwrap(), "payload");
+            assert!(parser.next_field().await.unwrap().is_none());
+        }
+    }
+
+    let forty_nine_headers = part_with_extra_headers(48);
+    let mut over_custom = Multipart::with_constraints(
+        stream::iter([Ok::<_, Infallible>(Bytes::from(forty_nine_headers))]),
+        "B",
+        Constraints::new().max_headers(48),
+    )
+    .unwrap();
+    assert_eq!(
+        over_custom.next_field().await.unwrap_err(),
+        Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)
+    );
+}

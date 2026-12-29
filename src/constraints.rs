@@ -11,9 +11,9 @@ use crate::size_limit::SizeLimit;
 /// This type provides fine-grained controls to make `multipart/form-data`
 /// parsing safe. By default, finite limits apply to the whole stream (16 MiB),
 /// each field (8 MiB), preamble and epilogue (32 KiB each), field headers
-/// (64 KiB), boundary transport padding (8 KiB), and field count (1024). Use
-/// [`Constraints::unbounded`] when streaming arbitrarily large payloads with
-/// external bounds.
+/// (64 KiB and 32 headers), boundary transport padding (8 KiB), and field count
+/// (1024). Use [`Constraints::unbounded`] when streaming arbitrarily large
+/// payloads with external bounds.
 ///
 /// # Examples
 ///
@@ -58,6 +58,7 @@ pub struct Constraints {
     pub(crate) allowed_fields: Option<HashSet<String>>,
     require_field_names: bool,
     pub(crate) max_fields: Option<usize>,
+    pub(crate) max_headers: usize,
 }
 
 impl Default for Constraints {
@@ -67,14 +68,15 @@ impl Default for Constraints {
             allowed_fields: None,
             require_field_names: false,
             max_fields: Some(constants::DEFAULT_MAX_FIELDS),
+            max_headers: constants::DEFAULT_MAX_HEADERS,
         }
     }
 }
 
 impl Constraints {
     /// Creates a set of rules with secure finite defaults (16 MiB stream,
-    /// 8 MiB per field, 32 KiB preamble/epilogue, 64 KiB headers, 8 KiB
-    /// boundary padding, and at most 1024 fields).
+    /// 8 MiB per field, 32 KiB preamble/epilogue, 64 KiB and 32 headers per
+    /// field, 8 KiB boundary padding, and at most 1024 fields).
     pub fn new() -> Self {
         Self::default()
     }
@@ -88,6 +90,7 @@ impl Constraints {
             allowed_fields: None,
             require_field_names: false,
             max_fields: None,
+            max_headers: constants::DEFAULT_MAX_HEADERS,
         }
     }
 
@@ -122,6 +125,28 @@ impl Constraints {
     /// Removes the field-count limit.
     pub const fn unlimited_fields(mut self) -> Self {
         self.max_fields = None;
+        self
+    }
+
+    /// Sets the maximum number of headers allowed on each multipart field.
+    ///
+    /// Defaults to 32 headers per field, which uses a stack-allocated fast
+    /// path without heap allocation. Configuring a limit below 32 enforces the
+    /// smaller bound on the stack; configuring a limit above 32 retains the
+    /// stack fast path for typical parts and allocates only when a part has
+    /// more than 32 headers, bounded by both `limit` and [`SizeLimit::headers`].
+    ///
+    /// Parts with more headers than `limit` fail with
+    /// `Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)`. A limit of
+    /// zero accepts headerless parts (`--boundary\r\n\r\n...`) only.
+    ///
+    /// ```
+    /// use multra::Constraints;
+    ///
+    /// let constraints = Constraints::new().max_headers(64);
+    /// ```
+    pub const fn max_headers(mut self, limit: usize) -> Self {
+        self.max_headers = limit;
         self
     }
 

@@ -6,35 +6,41 @@ use multra::{Constraints, Error, Multipart, SizeLimit};
 
 #[tokio::test]
 async fn quoted_parameters_decode_pairs_before_percent_encoding_at_every_split() {
-    for (disposition, name, filename) in [
+    for (disposition, name, filename, filename_raw) in [
         (
             r#"form-data; name="a\\b"; filename="C:\\fakepath\\a.txt""#,
             r"a\b",
+            r"C:\fakepath\a.txt",
             r"C:\fakepath\a.txt",
         ),
         (
             r#"form-data; name="ad\min"; filename="a\;b.txt""#,
             "admin",
             "a;b.txt",
+            "a;b.txt",
         ),
         (
             r#"form-data; name="a\"b"; filename="a\\\"b.txt""#,
             "a\"b",
+            "a\\\"b.txt",
             "a\\\"b.txt",
         ),
         (
             r#"form-data; name="f%20"; filename="\"%5C%22""#,
             "f%20",
             "\"\\\"",
+            "\"%5C%22",
         ),
         (
             r#"form-data; name="你好\\x"; filename="file\\""#,
             "你好\\x",
             "file\\",
+            "file\\",
         ),
         (
             r"form-data; name=raw\name; filename=C:\fakepath\file.txt",
             r"raw\name",
+            r"C:\fakepath\file.txt",
             r"C:\fakepath\file.txt",
         ),
     ] {
@@ -50,6 +56,15 @@ async fn quoted_parameters_decode_pairs_before_percent_encoding_at_every_split()
             assert_eq!(
                 field.file_name(),
                 Some(filename),
+                "{disposition}, split={split}"
+            );
+            assert_eq!(
+                field.file_name_raw(),
+                Some(filename_raw),
+                "{disposition}, split={split}"
+            );
+            assert!(
+                !field.has_extended_file_name(),
                 "{disposition}, split={split}"
             );
             assert_eq!(field.text().await.unwrap(), "x");
