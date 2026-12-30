@@ -152,10 +152,20 @@ impl<S> fmt::Debug for MultipartState<S> {
     }
 }
 
-type PreparedField = (HeaderMap, usize, ContentDisposition);
+struct PreparedField {
+    headers: HeaderMap,
+    raw_header_count: usize,
+    field_idx: usize,
+    content_disposition: ContentDisposition,
+}
 
-fn parse_part_headers(header_bytes: &Bytes, max_headers: usize) -> Result<HeaderMap> {
-    let max_headers = max_headers.min(constants::MAX_SUPPORTED_HEADERS);
+const STACK_HEADER_SLOTS: usize = constants::DEFAULT_MAX_HEADERS + 1;
+
+fn parse_part_headers(
+    header_bytes: &Bytes,
+    max_headers: Option<usize>,
+) -> Result<(HeaderMap, usize)> {
+    let configured_limit = max_headers.filter(|&limit| limit <= constants::MAX_SUPPORTED_HEADERS);
     let finish = |status: httparse::Status<(usize, &[httparse::Header<'_>])>| match status {
         httparse::Status::Complete((consumed, raw_headers)) => {
             // The buffer and header parser must agree on where the
@@ -164,16 +174,27 @@ fn parse_part_headers(header_bytes: &Bytes, max_headers: usize) -> Result<Header
             if consumed != header_bytes.len() {
                 return Err(Error::ReadHeaderFailed(httparse::Error::NewLine));
             }
-            helpers::convert_raw_headers_to_header_map(header_bytes, raw_headers)
+            if let Some(limit) = configured_limit
+                && raw_headers.len() > limit
+            {
+                return Err(Error::HeaderCountExceeded { limit });
+            }
+            let raw_header_count = raw_headers.len();
+            let headers = helpers::convert_raw_headers_to_header_map(header_bytes, raw_headers)?;
+            Ok((headers, raw_header_count))
         }
         httparse::Status::Partial => Err(Error::IncompleteHeaders),
     };
 
-    let mut stack_headers = [httparse::EMPTY_HEADER; constants::DEFAULT_MAX_HEADERS];
-    if max_headers <= stack_headers.len() {
-        let status = httparse::parse_headers(header_bytes, &mut stack_headers[..max_headers])
-            .map_err(Error::ReadHeaderFailed)?;
-        return finish(status);
+    let mut stack_headers = [httparse::EMPTY_HEADER; STACK_HEADER_SLOTS];
+    if let Some(limit) = configured_limit
+        && limit < stack_headers.len()
+    {
+        return match httparse::parse_headers(header_bytes, &mut stack_headers[..=limit]) {
+            Ok(status) => finish(status),
+            Err(httparse::Error::TooManyHeaders) => Err(Error::HeaderCountExceeded { limit }),
+            Err(err) => Err(Error::ReadHeaderFailed(err)),
+        };
     }
 
     match httparse::parse_headers(header_bytes, &mut stack_headers) {
@@ -182,13 +203,20 @@ fn parse_part_headers(header_bytes: &Bytes, max_headers: usize) -> Result<Header
             // Each valid header line requires at least `a:\n` (3 bytes), so a
             // block of `len` bytes cannot contain more than `len / 3` valid
             // headers. One extra slot ensures any trailing line is still parsed
-            // rather than misreported as `TooManyHeaders` when `max_headers` is
-            // very large (e.g. `usize::MAX`).
-            let cap = max_headers.min((header_bytes.len() / 3).saturating_add(1));
+            // rather than misreported as a count overflow.
+            let max_possible = (header_bytes.len() / 3).saturating_add(1);
+            let max_slots =
+                configured_limit.map_or(constants::MAX_SUPPORTED_HEADERS + 1, |limit| limit + 1);
+            let cap = max_slots.min(max_possible);
             let mut heap_headers = vec![httparse::EMPTY_HEADER; cap];
-            let status = httparse::parse_headers(header_bytes, &mut heap_headers)
-                .map_err(Error::ReadHeaderFailed)?;
-            finish(status)
+            match httparse::parse_headers(header_bytes, &mut heap_headers) {
+                Ok(status) => finish(status),
+                Err(httparse::Error::TooManyHeaders) => configured_limit.map_or(
+                    Err(Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)),
+                    |limit| Err(Error::HeaderCountExceeded { limit }),
+                ),
+                Err(err) => Err(Error::ReadHeaderFailed(err)),
+            }
         }
         Err(err) => Err(Error::ReadHeaderFailed(err)),
     }
@@ -223,13 +251,14 @@ where
                 this.multipart = None;
                 Poll::Ready(Err(err))
             }
-            Poll::Ready(Ok(Some((headers, field_idx, content_disposition)))) => {
+            Poll::Ready(Ok(Some(prepared))) => {
                 let multipart = this.multipart.take().expect("multipart present");
                 Poll::Ready(Ok(Some(Field::new(
                     &mut multipart.state,
-                    headers,
-                    field_idx,
-                    content_disposition,
+                    prepared.headers,
+                    prepared.raw_header_count,
+                    prepared.field_idx,
+                    prepared.content_disposition,
                 ))))
             }
         }
@@ -342,14 +371,13 @@ where
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(None)) => Poll::Ready(Ok(None)),
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            Poll::Ready(Ok(Some((headers, field_idx, content_disposition)))) => {
-                Poll::Ready(Ok(Some(Field::new(
-                    &mut self.state,
-                    headers,
-                    field_idx,
-                    content_disposition,
-                ))))
-            }
+            Poll::Ready(Ok(Some(prepared))) => Poll::Ready(Ok(Some(Field::new(
+                &mut self.state,
+                prepared.headers,
+                prepared.raw_header_count,
+                prepared.field_idx,
+                prepared.content_disposition,
+            )))),
         }
     }
 
@@ -580,7 +608,8 @@ where
                 }));
             }
 
-            let headers = parse_part_headers(&header_bytes, state.constraints.max_headers)?;
+            let (headers, raw_header_count) =
+                parse_part_headers(&header_bytes, state.constraints.max_headers)?;
 
             let content_disposition = ContentDisposition::parse(&headers)?;
             let field_size_limit = state
@@ -596,7 +625,12 @@ where
             state.curr_field_size_limit = field_size_limit;
             state.curr_field_size_counter = 0;
             state.stage = StreamingStage::ReadingFieldData;
-            return Poll::Ready(Ok(Some((headers, field_idx, content_disposition))));
+            return Poll::Ready(Ok(Some(PreparedField {
+                headers,
+                raw_header_count,
+                field_idx,
+                content_disposition,
+            })));
         }
 
         if state.stage == StreamingStage::ReadingEpilogue {

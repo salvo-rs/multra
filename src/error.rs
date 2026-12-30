@@ -73,6 +73,9 @@ pub enum Error {
     /// The multipart body contains more fields than permitted.
     FieldCountExceeded { limit: usize },
 
+    /// A multipart field contains more headers than permitted.
+    HeaderCountExceeded { limit: usize },
+
     /// Stream read failed.
     StreamReadFailed(BoxError),
 
@@ -99,7 +102,7 @@ pub enum Error {
 
 impl Error {
     /// Returns `true` when this error was caused by exceeding a configured
-    /// size or field-count limit.
+    /// size, field-count, or header-count limit.
     ///
     /// HTTP servers typically map these errors to `413 Content Too Large`
     /// (`StatusCode::PAYLOAD_TOO_LARGE`). Note that [`Self::StreamReadFailed`]
@@ -116,6 +119,7 @@ impl Error {
                 | Self::HeadersSizeExceeded { .. }
                 | Self::BoundaryPaddingSizeExceeded { .. }
                 | Self::FieldCountExceeded { .. }
+                | Self::HeaderCountExceeded { .. }
         )
     }
 }
@@ -161,6 +165,9 @@ impl Display for Error {
             }
             Self::FieldCountExceeded { limit } => {
                 write!(f, "multipart field count exceeded limit: {limit}")
+            }
+            Self::HeaderCountExceeded { limit } => {
+                write!(f, "field header count exceeded limit: {limit}")
             }
             Self::DuplicatePartHeader { name } => write!(f, "duplicate part header: {name}"),
             Self::DisallowedFieldLimit { field_name } => {
@@ -213,6 +220,7 @@ impl std::error::Error for Error {
             | Self::HeadersSizeExceeded { .. }
             | Self::BoundaryPaddingSizeExceeded { .. }
             | Self::FieldCountExceeded { .. }
+            | Self::HeaderCountExceeded { .. }
             | Self::NoMultipart
             | Self::InvalidText
             | Self::NoBoundary
@@ -223,6 +231,7 @@ impl std::error::Error for Error {
 }
 
 impl PartialEq for Error {
+    #[allow(clippy::too_many_lines)]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::UnknownField { field_name: left }, Self::UnknownField { field_name: right })
@@ -237,6 +246,16 @@ impl PartialEq for Error {
             (
                 Self::DisallowedFieldLimit { field_name: left },
                 Self::DisallowedFieldLimit { field_name: right },
+            )
+            | (
+                Self::InvalidContentType { content_type: left },
+                Self::InvalidContentType {
+                    content_type: right,
+                },
+            )
+            | (
+                Self::InvalidBoundary { boundary: left },
+                Self::InvalidBoundary { boundary: right },
             ) => left == right,
             (Self::ReadHeaderFailed(left), Self::ReadHeaderFailed(right)) => left == right,
             (
@@ -292,6 +311,10 @@ impl PartialEq for Error {
             (
                 Self::FieldCountExceeded { limit: left },
                 Self::FieldCountExceeded { limit: right },
+            )
+            | (
+                Self::HeaderCountExceeded { limit: left },
+                Self::HeaderCountExceeded { limit: right },
             ) => left == right,
             (Self::StreamReadFailed(left), Self::StreamReadFailed(right)) => {
                 left.to_string() == right.to_string()
@@ -299,16 +322,6 @@ impl PartialEq for Error {
             (Self::DecodeContentType(left), Self::DecodeContentType(right)) => {
                 left.to_string() == right.to_string()
             }
-            (
-                Self::InvalidContentType { content_type: left },
-                Self::InvalidContentType {
-                    content_type: right,
-                },
-            ) => left == right,
-            (
-                Self::InvalidBoundary { boundary: left },
-                Self::InvalidBoundary { boundary: right },
-            ) => left == right,
             #[cfg(feature = "json")]
             (Self::DecodeJson(left), Self::DecodeJson(right)) => {
                 left.to_string() == right.to_string()
@@ -363,9 +376,11 @@ mod tests {
             },
             Error::StreamSizeExceeded { limit: 1 },
             Error::PreambleSizeExceeded { limit: 1 },
+            Error::EpilogueSizeExceeded { limit: 1 },
             Error::HeadersSizeExceeded { limit: 1 },
             Error::BoundaryPaddingSizeExceeded { limit: 1 },
             Error::FieldCountExceeded { limit: 1 },
+            Error::HeaderCountExceeded { limit: 1 },
         ] {
             assert!(limit_error.is_limit_exceeded(), "{limit_error:?}");
         }
@@ -375,6 +390,7 @@ mod tests {
             Error::IncompleteFieldData { field_name: None },
             Error::IncompleteHeaders,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
+            Error::ReadHeaderFailed(httparse::Error::TooManyHeaders),
             Error::IncompleteStream,
             Error::ParserFailed,
             Error::MalformedDelimiter,

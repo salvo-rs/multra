@@ -58,6 +58,7 @@ pub struct Field<'a, S> {
     done: bool,
     collection_limit: u64,
     headers: HeaderMap,
+    raw_header_count: usize,
     content_disposition: ContentDisposition,
     content_type: Option<mime::Mime>,
     content_type_charset: Option<String>,
@@ -70,6 +71,7 @@ impl<S> fmt::Debug for Field<'_, S> {
             .field("collection_limit", &self.collection_limit)
             .field("done", &self.done)
             .field("headers", &self.headers)
+            .field("raw_header_count", &self.raw_header_count)
             .field("content_disposition", &self.content_disposition)
             .field("content_type", &self.content_type)
             .field("content_type_charset", &self.content_type_charset)
@@ -91,6 +93,7 @@ impl<'a, S> Field<'a, S> {
     pub(crate) fn new(
         state: &'a mut MultipartState<S>,
         headers: HeaderMap,
+        raw_header_count: usize,
         idx: usize,
         content_disposition: ContentDisposition,
     ) -> Self {
@@ -104,6 +107,7 @@ impl<'a, S> Field<'a, S> {
         Field {
             state,
             headers,
+            raw_header_count,
             content_disposition,
             content_type,
             content_type_charset,
@@ -212,6 +216,38 @@ impl<'a, S> Field<'a, S> {
     #[must_use]
     pub const fn headers(&self) -> &HeaderMap {
         &self.headers
+    }
+
+    /// Returns the number of raw header lines parsed on this field.
+    ///
+    /// Every header line in the part's header block counts once, including
+    /// repeated headers that share the same header name and headers on
+    /// anonymous parts. Headerless parts (`--boundary\r\n\r\n...`) report `0`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::convert::Infallible;
+    ///
+    /// use bytes::Bytes;
+    /// use futures_util::stream::once;
+    /// use multra::Multipart;
+    ///
+    /// # async fn run() {
+    /// let data = "--X-BOUNDARY\r\nContent-Disposition: form-data; name=\"f\"\r\n\
+    ///     X-Tag: first\r\nX-Tag: second\r\n\r\nabcd\r\n--X-BOUNDARY--\r\n";
+    /// let stream = once(async move { Result::<Bytes, Infallible>::Ok(Bytes::from(data)) });
+    /// let mut multipart = Multipart::new(stream, "X-BOUNDARY").unwrap();
+    ///
+    /// let field = multipart.next_field().await.unwrap().unwrap();
+    /// assert_eq!(field.raw_header_count(), 3);
+    /// assert_eq!(field.headers().keys_len(), 2);
+    /// # }
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(run());
+    /// ```
+    #[must_use]
+    pub const fn raw_header_count(&self) -> usize {
+        self.raw_header_count
     }
 
     /// Get the full data of the field as [`Bytes`].
