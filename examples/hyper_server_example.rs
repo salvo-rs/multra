@@ -147,6 +147,7 @@ mod tests {
             Error::IncompleteStream,
             Error::MalformedDelimiter,
             Error::ReadHeaderFailed(httparse::Error::NewLine),
+            Error::ReadHeaderFailed(httparse::Error::TooManyHeaders),
             Error::StreamReadFailed(std::io::Error::other("request body failed").into()),
             Error::NoMultipart,
             Error::InvalidContentType {
@@ -174,9 +175,11 @@ mod tests {
             },
             Error::StreamSizeExceeded { limit: 1 },
             Error::PreambleSizeExceeded { limit: 1 },
+            Error::EpilogueSizeExceeded { limit: 1 },
             Error::HeadersSizeExceeded { limit: 1 },
             Error::BoundaryPaddingSizeExceeded { limit: 1 },
             Error::FieldCountExceeded { limit: 1 },
+            Error::HeaderCountExceeded { limit: 1 },
         ] {
             assert_eq!(
                 multipart_error_response(&error).status(),

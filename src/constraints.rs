@@ -58,7 +58,7 @@ pub struct Constraints {
     pub(crate) allowed_fields: Option<HashSet<String>>,
     require_field_names: bool,
     pub(crate) max_fields: Option<usize>,
-    pub(crate) max_headers: usize,
+    pub(crate) max_headers: Option<usize>,
 }
 
 impl Default for Constraints {
@@ -68,7 +68,7 @@ impl Default for Constraints {
             allowed_fields: None,
             require_field_names: false,
             max_fields: Some(constants::DEFAULT_MAX_FIELDS),
-            max_headers: constants::DEFAULT_MAX_HEADERS,
+            max_headers: Some(constants::DEFAULT_MAX_HEADERS),
         }
     }
 }
@@ -90,7 +90,7 @@ impl Constraints {
             allowed_fields: None,
             require_field_names: false,
             max_fields: None,
-            max_headers: constants::DEFAULT_MAX_HEADERS,
+            max_headers: Some(constants::DEFAULT_MAX_HEADERS),
         }
     }
 
@@ -134,12 +134,18 @@ impl Constraints {
     /// path without heap allocation. Configuring a limit below 32 enforces the
     /// smaller bound on the stack; configuring a limit above 32 retains the
     /// stack fast path for typical parts and allocates only when a part has
-    /// more than 32 headers, bounded by both `limit` and [`SizeLimit::headers`].
+    /// more than 33 headers, bounded by both `limit` and [`SizeLimit::headers`].
     ///
-    /// Parts with more headers than `limit` — or exceeding [`http::HeaderMap`]'s
-    /// maximum capacity (32,768 header entries and 24,576 distinct header names)
-    /// — fail with `Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)`. A
+    /// Every raw header line on a part counts once, including repeated headers
+    /// with the same name and headers on anonymous parts. Parts with more
+    /// headers than `limit` fail with [`crate::Error::HeaderCountExceeded`]. A
     /// limit of zero accepts headerless parts (`--boundary\r\n\r\n...`) only.
+    ///
+    /// Even when `limit` is set above 32,768 or removed with
+    /// [`Self::unlimited_headers`], [`http::HeaderMap`] supports at most 32,768
+    /// total header entries and 24,576 distinct header names; exceeding that
+    /// internal container capacity fails with
+    /// `Error::ReadHeaderFailed(httparse::Error::TooManyHeaders)`.
     ///
     /// ```
     /// use multra::Constraints;
@@ -147,7 +153,23 @@ impl Constraints {
     /// let constraints = Constraints::new().max_headers(64);
     /// ```
     pub const fn max_headers(mut self, limit: usize) -> Self {
-        self.max_headers = limit;
+        self.max_headers = Some(limit);
+        self
+    }
+
+    /// Removes the per-field header-count limit.
+    ///
+    /// Header blocks remain bounded by [`SizeLimit::headers`] (64 KiB by
+    /// default) and [`http::HeaderMap`]'s internal capacity (32,768 header
+    /// entries and 24,576 distinct header names).
+    ///
+    /// ```
+    /// use multra::Constraints;
+    ///
+    /// let constraints = Constraints::new().unlimited_headers();
+    /// ```
+    pub const fn unlimited_headers(mut self) -> Self {
+        self.max_headers = None;
         self
     }
 

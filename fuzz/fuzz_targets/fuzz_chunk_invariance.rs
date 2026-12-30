@@ -21,7 +21,7 @@ enum PayloadMode {
 struct ParseOptions {
     payload_mode: PayloadMode,
     require_field_names: bool,
-    max_headers: usize,
+    max_headers: Option<usize>,
 }
 
 impl ParseOptions {
@@ -34,10 +34,10 @@ impl ParseOptions {
         };
         let require_field_names = (control & 0b0100) != 0;
         let max_headers = match (control >> 3) & 0b11 {
-            0 => 32,
-            1 => 0,
-            2 => 2,
-            _ => 64,
+            0 => Some(32),
+            1 => Some(0),
+            2 => Some(2),
+            _ => None,
         };
         Self {
             payload_mode,
@@ -50,6 +50,7 @@ impl ParseOptions {
 #[derive(Debug, PartialEq, Eq)]
 struct FieldSnapshot {
     index: usize,
+    raw_header_count: usize,
     name: Option<String>,
     file_name: Option<String>,
     file_name_raw: Option<String>,
@@ -77,17 +78,18 @@ fn collect_snapshot(
     options: ParseOptions,
     poll_budget: usize,
 ) -> multra::Result<Vec<FieldSnapshot>> {
-    let mut constraints = Constraints::new()
-        .max_fields(32)
-        .max_headers(options.max_headers)
-        .size_limit(
-            SizeLimit::unbounded()
-                .per_field(4 * 1024)
-                .preamble(1024)
-                .epilogue(512)
-                .headers(2 * 1024)
-                .boundary_padding(256),
-        );
+    let mut constraints = Constraints::new().max_fields(32).size_limit(
+        SizeLimit::unbounded()
+            .per_field(4 * 1024)
+            .preamble(1024)
+            .epilogue(512)
+            .headers(2 * 1024)
+            .boundary_padding(256),
+    );
+    constraints = match options.max_headers {
+        Some(limit) => constraints.max_headers(limit),
+        None => constraints.unlimited_headers(),
+    };
     if options.require_field_names {
         constraints = constraints.require_field_names();
     }
@@ -99,6 +101,7 @@ fn collect_snapshot(
 
     while let Some(mut field) = drive(multipart.next_field(), &mut budget)? {
         let index = field.index();
+        let raw_header_count = field.raw_header_count();
         let name = field.name().map(str::to_owned);
         let file_name = field.file_name().map(str::to_owned);
         let file_name_raw = field.file_name_raw().map(str::to_owned);
@@ -128,6 +131,7 @@ fn collect_snapshot(
         };
         fields.push(FieldSnapshot {
             index,
+            raw_header_count,
             name,
             file_name,
             file_name_raw,
@@ -353,7 +357,7 @@ mod tests {
             let strict_opts = ParseOptions {
                 payload_mode: PayloadMode::StrictText,
                 require_field_names: true,
-                max_headers: 32,
+                max_headers: Some(32),
             };
             let res = collect_snapshot(
                 "X-BOUNDARY",

@@ -196,29 +196,33 @@ async fn assert_partial_boundary_overlap_stays_small(huge: usize) {
     );
     drop(retained_second);
 
-    // Large `max_headers` limits must not preallocate unbounded header arrays
-    // proportional to `max_headers` for small header blocks.
+    // Large `max_headers` limits and `unlimited_headers()` must not preallocate
+    // unbounded header arrays proportional to `max_headers` for small header blocks.
     let mut many_headers = b"--B\r\nContent-Disposition: form-data; name=f\r\n".to_vec();
     for idx in 0..40 {
         many_headers.extend_from_slice(format!("X-H{idx}: v\r\n").as_bytes());
     }
     many_headers.extend_from_slice(b"\r\nbody\r\n--B--\r\n");
-    let source = stream::iter([Ok::<_, Infallible>(Bytes::from(many_headers))]);
-    let mut multipart =
-        Multipart::with_constraints(source, "B", Constraints::new().max_headers(usize::MAX))
-            .unwrap();
+    for constraints in [
+        Constraints::new().max_headers(usize::MAX),
+        Constraints::new().unlimited_headers(),
+    ] {
+        let source = stream::iter([Ok::<_, Infallible>(Bytes::from(many_headers.clone()))]);
+        let mut multipart = Multipart::with_constraints(source, "B", constraints).unwrap();
 
-    LARGEST_REQUEST.store(0, Ordering::Relaxed);
-    TRACK.store(true, Ordering::Relaxed);
-    let field = multipart.next_field().await.unwrap().unwrap();
-    assert_eq!(field.headers().len(), 41);
-    assert_eq!(field.bytes().await.unwrap(), "body");
-    TRACK.store(false, Ordering::Relaxed);
-    let largest_headers_alloc = LARGEST_REQUEST.load(Ordering::Relaxed);
-    assert!(
-        largest_headers_alloc < 16 * 1024,
-        "max_headers(usize::MAX) allocated {largest_headers_alloc} bytes"
-    );
+        LARGEST_REQUEST.store(0, Ordering::Relaxed);
+        TRACK.store(true, Ordering::Relaxed);
+        let field = multipart.next_field().await.unwrap().unwrap();
+        assert_eq!(field.headers().len(), 41);
+        assert_eq!(field.raw_header_count(), 41);
+        assert_eq!(field.bytes().await.unwrap(), "body");
+        TRACK.store(false, Ordering::Relaxed);
+        let largest_headers_alloc = LARGEST_REQUEST.load(Ordering::Relaxed);
+        assert!(
+            largest_headers_alloc < 16 * 1024,
+            "large/unlimited header cap allocated {largest_headers_alloc} bytes"
+        );
+    }
 
     assert_shared_buffer_coalesce_allocates_once().await;
 }
