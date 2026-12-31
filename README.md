@@ -18,7 +18,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multra = "3.1"
+multra = "3.2"
 ```
 
 Optional features include `json`, `tokio-io`, `tracing`, and `log`.

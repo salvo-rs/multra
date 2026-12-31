@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.0 - 2026-12-31
+
+- Add configurable header limits, a dedicated limit error, raw header counts and raw filenames. (#60, #62)
+- Speed up boundary scanning and reduce allocations when joining shared buffers. (#60, #61)
+
 ## 3.1.0 - 2026-12-27
 
 - Add `Constraints::require_field_names()` to reject missing or blank field
